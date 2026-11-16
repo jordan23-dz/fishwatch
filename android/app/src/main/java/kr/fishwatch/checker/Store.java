@@ -254,6 +254,74 @@ final class Store extends SQLiteOpenHelper {
         return new JSONObject().put("posts", posts).put("sites", sites).put("total", total);
     }
 
+    /** 엑셀 저장용: 지금 화면의 필터(등급·사이트·검토 상태)대로 목록 전체. PC 앱 export_list 와 같은 열. */
+    synchronized List<Object[]> exportRows(String sev, String site, String review) throws JSONException {
+        StringBuilder sql = new StringBuilder("SELECT * FROM posts WHERE 1=1");
+        List<String> args = new ArrayList<>();
+        if (sev != null && !sev.isEmpty()) {
+            sql.append(" AND sev=?");
+            args.add(sev);
+        } else {
+            sql.append(" AND sev IN ('danger','warn')");
+        }
+        if (site != null && !site.isEmpty()) {
+            sql.append(" AND site=?");
+            args.add(site);
+        }
+        if ("open".equals(review)) {
+            sql.append(" AND COALESCE(review,'')=''");
+        } else if (review != null && !review.isEmpty()) {
+            sql.append(" AND review=?");
+            args.add(review);
+        }
+        sql.append(" ORDER BY CASE sev WHEN 'danger' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, first_seen DESC, link");
+        List<Object[]> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(sql.toString(), args.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                JSONObject p = rowToJson(c);
+                JSONArray f = new JSONArray(p.optString("findings", "[]"));
+                List<JSONObject> bad = new ArrayList<>();
+                for (int i = 0; i < f.length(); i++) {
+                    JSONObject x = f.getJSONObject(i);
+                    String s = x.optString("sev");
+                    if ("danger".equals(s) || "warn".equals(s)) bad.add(x);
+                }
+                if (bad.isEmpty()) for (int i = 0; i < f.length(); i++) bad.add(f.getJSONObject(i));
+                StringBuilder names = new StringBuilder(), why = new StringBuilder();
+                for (JSONObject x : bad) {
+                    if (names.length() > 0) names.append(", ");
+                    names.append(x.optString("name"));
+                    JSONArray items = x.optJSONArray("items");
+                    if (items == null) continue;
+                    for (int j = 0; j < items.length(); j++) {
+                        JSONObject it = items.getJSONObject(j);
+                        String s = it.optString("sev");
+                        if (!"danger".equals(s) && !"warn".equals(s)) continue;
+                        if (why.length() > 0) why.append(" / ");
+                        why.append(it.optString("txt"));
+                    }
+                }
+                String r = p.optString("review", "");
+                out.add(new Object[]{sevLabel(p.optString("sev")), "확인완료".equals(r) ? "확인 완료" : r,
+                        p.optString("site"), p.optString("title"), p.optString("link"),
+                        p.isNull("post_date") ? "" : p.optString("post_date", ""), names.toString(), why.toString(),
+                        p.optString("query"), p.optString("first_seen"), p.optString("last_seen"),
+                        p.optLong("demo", 0) == 1 ? "예시 데이터" : ""});
+            }
+        }
+        return out;
+    }
+
+    static String sevLabel(String sev) {
+        switch (sev == null ? "" : sev) {
+            case "danger": return "위반 의심";
+            case "warn": return "확인 필요";
+            case "info": return "참고";
+            case "ok": return "기준 내";
+            default: return sev;
+        }
+    }
+
     synchronized void setReview(String link, String review) {
         ContentValues v = new ContentValues();
         v.put("review", review == null ? "" : review);

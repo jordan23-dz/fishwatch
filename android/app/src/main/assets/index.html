@@ -152,6 +152,8 @@ a{color:var(--accent)}
   </div>
   <div class="row" style="margin:0;align-items:center"><span class="muted" id="postCount" style="flex:1 1 auto"></span>
     <select id="fLimit" aria-label="한 번에 표시할 개수" style="flex:0 0 auto"><option value="100">100건씩</option><option value="300" selected>300건씩</option><option value="1000">1,000건씩</option></select></div>
+  <div class="row" style="margin:6px 0 0"><button class="btn" id="exportXlsx" type="button" style="width:100%">⬇ 지금 목록 엑셀로 저장 (.xlsx)</button></div>
+  <p class="muted" style="margin:4px 0 8px">위 필터 그대로 목록 전체(더 보기로 안 펼친 글 포함)와 점검 기록을 엑셀 파일 하나로 저장합니다. 저장할 위치(다운로드 등)를 고르면 바로 열립니다.</p>
   <div class="cards" id="posts"></div>
   <div id="more" hidden><button class="btn" id="moreBtn" style="width:100%">더 보기</button></div>
   <p class="muted">검색 결과 제공: NAVER 검색 API. 제목·요약문만 읽는 1차 선별이므로 원문과 원산지·어획일을 확인한 뒤 판단하세요.</p>
@@ -362,6 +364,18 @@ $('#posts').addEventListener('click',e=>{
   toast(v?`"${b.textContent}"(으)로 표시했습니다`:'표시를 지웠습니다'); refresh();
 });
 ['#fSev','#fSite','#fReview','#fLimit'].forEach(s=>$(s).onchange=()=>{ resetList=true; loadPosts(); });
+/* 엑셀 저장: 앱이 파일 저장 창을 띄우고, 끝나면 fwExported 로 결과를 알려 준다 */
+$('#exportXlsx').onclick=()=>{
+  if(!FW.exportXlsx){ toast('앱을 최신 버전으로 업데이트하면 쓸 수 있습니다'); return; }
+  const btn=$('#exportXlsx'); btn.disabled=true; btn.textContent='엑셀 파일 만드는 중…';
+  setTimeout(()=>{
+    let r; try{ r=JSON.parse(FW.exportXlsx($('#fSev').value,$('#fSite').value,$('#fReview').value)); }catch(e){ r={ok:false,message:String(e)}; }
+    if(!r.ok){ resetExport(); toast(r.message||r.error||'엑셀 파일을 만들지 못했습니다'); }
+    else btn.textContent=`${r.count.toLocaleString()}건 · 저장 위치를 고르세요`;
+  },30);
+};
+function resetExport(){ const b=$('#exportXlsx'); b.disabled=false; b.textContent='⬇ 지금 목록 엑셀로 저장 (.xlsx)'; }
+window.fwExported=(ok,msg)=>{ resetExport(); toast(msg); };
 
 /* 직접 판독 */
 $('#cDate').value=todayStr();

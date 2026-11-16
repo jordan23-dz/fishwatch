@@ -19,10 +19,19 @@ import android.window.OnBackInvokedDispatcher;
 
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONObject;
+
+import java.io.OutputStream;
+
 /** 앱 화면. assets/index.html 을 내장 주소(appassets.androidplatform.net)로 띄운다. */
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
+    private static final int REQ_SAVE_XLSX = 41;
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private WebView web;
+    /** 저장 위치를 고르는 동안 들고 있는 엑셀 파일 내용 */
+    private byte[] pendingXlsx;
+    private int pendingCount;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -89,6 +98,71 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         handleBack();
+    }
+
+    /** 파일 저장 창(Android 기본 '다운로드' 등 위치 선택)을 띄운다. 권한 없이 동작한다. */
+    void saveXlsx(byte[] data, String name, int count) {
+        pendingXlsx = data;
+        pendingCount = count;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType(XLSX_MIME);
+        i.putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(i, REQ_SAVE_XLSX);
+        } catch (ActivityNotFoundException e) {
+            pendingXlsx = null;
+            notifyExport(false, "이 기기에서 파일 저장 창을 열 수 없습니다.");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SAVE_XLSX) return;
+        byte[] bytes = pendingXlsx;
+        pendingXlsx = null;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) {
+            notifyExport(false, "엑셀 저장을 취소했습니다.");
+            return;
+        }
+        final Uri uri = data.getData();
+        final int count = pendingCount;
+        new Thread(() -> {
+            boolean ok;
+            String msg;
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("저장 위치를 열 수 없습니다");
+                out.write(bytes);
+                ok = true;
+                msg = count + "건을 엑셀 파일로 저장했습니다.";
+            } catch (Exception e) {
+                ok = false;
+                msg = "엑셀 파일을 저장하지 못했습니다: " + e.getMessage();
+            }
+            final boolean fOk = ok;
+            final String fMsg = msg;
+            runOnUiThread(() -> {
+                if (fOk) openSaved(uri);
+                notifyExport(fOk, fMsg);
+            });
+        }).start();
+    }
+
+    /** 저장한 파일을 엑셀·구글 시트 등 설치된 앱으로 연다 (없으면 그냥 둔다) */
+    private void openSaved(Uri uri) {
+        Intent v = new Intent(Intent.ACTION_VIEW);
+        v.setDataAndType(uri, XLSX_MIME);
+        v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(v);
+        } catch (ActivityNotFoundException ignored) { }
+    }
+
+    private void notifyExport(boolean ok, String msg) {
+        if (web == null) return;
+        web.evaluateJavascript("window.fwExported && fwExported(" + ok + "," + JSONObject.quote(msg) + ")", null);
     }
 
     private void openExternal(Uri u) {
