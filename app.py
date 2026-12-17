@@ -294,7 +294,10 @@ def dash_stats() -> dict:
             if x.get("sev") in ("danger", "warn") and x.get("name") and x["name"] not in seen:
                 seen.add(x["name"])
                 species[x["name"]] = species.get(x["name"], 0) + 1
-    species_l = sorted(({"name": k, "n": v} for k, v in species.items()), key=lambda x: -x["n"])
+    for r in RULES:   # 기준표의 모든 어종 (0건인 어종은 화면에서 '0건 어종 보기'로 펼친다)
+        species.setdefault(r["n"], 0)
+    order = {r["n"]: i for i, r in enumerate(RULES)}
+    species_l = sorted(({"name": k, "n": v} for k, v in species.items()), key=lambda x: (-x["n"], order.get(x["name"], 999)))
     # 최근 30일 일별 신규 (최초 발견일 기준)
     start = today - timedelta(days=29)
     per = dict(db.execute(f"SELECT substr(first_seen,1,10) d, COUNT(*) FROM posts WHERE {base} AND d>=? GROUP BY d",

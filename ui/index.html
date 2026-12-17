@@ -407,6 +407,7 @@ function hbars(list,opt={}){
     return `<${tag} class="hb ${x.n?'':'zero'}" ${opt.click?`type="button" data-site="${esc(x.name)}"`:''} data-tip="${esc(x.name)} · ${fmt(x.n)}건${opt.click?' (누르면 이 플랫폼 글만 봅니다)':''}">
       <span class="nm">${esc(x.name)}</span><span class="tr"><span class="fl" style="display:block;width:${w}%"></span></span><span class="n">${fmt(x.n)}</span></${tag}>`;}).join('');
 }
+let showZeroSp=false; try{ showZeroSp=localStorage.getItem('fwZeroSp')==='1'; }catch(e){}
 async function loadStats(){
   let st; try{ st=await api('/api/stats'); }catch(e){ return; }
   const k=st.kpi;
@@ -416,8 +417,13 @@ async function loadStats(){
   $('#kpis').innerHTML=tiles.map(([t,v,sub,c])=>`<div class="kpi ${c||''}"><div class="k">${t}</div><div class="v">${fmt(v)}</div><div class="s">${sub}</div></div>`).join('')
     +(st.demo_only&&k.total?'':'');
   $('#chSites').innerHTML=hbars(st.sites,{click:true})||'<p class="muted">점검 대상 플랫폼이 없습니다.</p>';
-  const top=st.species.slice(0,14), rest=st.species.slice(14);
-  $('#chSpecies').innerHTML=st.species.length?hbars(top)+(rest.length?`<p class="muted" style="margin:6px 0 0">그 외 ${rest.length}종 ${fmt(rest.reduce((a,x)=>a+x.n,0))}건</p>`:''):'<p class="muted">아직 걸린 어종이 없습니다.</p>';
+  /* 1건 이상인 어종만 보여 주고, 0건인 어종은 [0건 어종 보기]로 펼친다 */
+  const hit=st.species.filter(x=>x.n>0), zero=st.species.filter(x=>!x.n);
+  $('#chSpecies').innerHTML=(hit.length?hbars(hit):'<p class="muted">아직 걸린 어종이 없습니다.</p>')
+    +(zero.length?`<div id="spZero" ${showZeroSp?'':'hidden'}>${hbars(zero)}</div>
+      <button class="btn sm" id="spZeroBtn" type="button" style="margin-top:8px" aria-expanded="${showZeroSp}">${showZeroSp?'0건 어종 숨기기':`0건 어종 보기 (${zero.length}종)`}</button>`:'');
+  const zb=$('#spZeroBtn'); if(zb) zb.onclick=()=>{ showZeroSp=!showZeroSp; try{localStorage.setItem('fwZeroSp',showZeroSp?'1':'')}catch(e){}
+    $('#spZero').hidden=!showZeroSp; zb.textContent=showZeroSp?'0건 어종 숨기기':`0건 어종 보기 (${zero.length}종)`; zb.setAttribute('aria-expanded',showZeroSp); };
   const max=Math.max(...st.days.map(d=>d.n)), mx=Math.max(1,max), sum=st.days.reduce((a,d)=>a+d.n,0);
   $('#chDays').innerHTML=`<div class="cols">${st.days.map(d=>`<i class="${d.n?'':'z'}" style="height:${d.n?Math.max(2,d.n/mx*100):0}%" data-tip="${d.d.slice(5).replace('-','/')} · 신규 ${fmt(d.n)}건"></i>`).join('')}</div>
     <div class="colx"><span>${st.days[0].d.slice(5)}</span><span>최대 ${fmt(max)}건/일 · 30일 합계 ${fmt(sum)}건</span><span>${st.days[29].d.slice(5)}</span></div>`
