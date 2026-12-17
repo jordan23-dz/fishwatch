@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 import zipfile
+from datetime import datetime, timezone
+from urllib.parse import quote
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -20,6 +22,11 @@ SEV_STYLE = {"위반 의심": 2, "확인 필요": 3}  # cellXfs 번호
 def _txt(v) -> str:
     s = _BAD.sub("", "" if v is None else str(v))
     return escape(s[:32000])
+
+
+def _url(u: str) -> str:
+    """엑셀 링크 주소: 한글·공백 등은 %로 바꿔 표준 주소로 만든다 (엑셀이 저장할 때 막히지 않게)"""
+    return quote(u.strip(), safe=":/?#[]@!$&'()*+,;=%-._~")
 
 
 def _col(n: int) -> str:
@@ -67,7 +74,7 @@ def _sheet(sh: dict) -> tuple[str, str]:
            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
            f'<dimension ref="A1:{last}{len(rows) + 1}"/>',
-           '<sheetViews><sheetView workbookViewId="0" tabSelected="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+           f'<sheetViews><sheetView workbookViewId="0" tabSelected="{1 if sh.get("_first") else 0}"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
            '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>',
            '<sheetFormatPr defaultRowHeight="15"/>']
     widths = sh.get("widths") or [14] * ncol
@@ -83,9 +90,11 @@ def _sheet(sh: dict) -> tuple[str, str]:
             style = 0
             if ci == sev_col:
                 style = SEV_STYLE.get(str(v), 0)
-            if ci == link_col and v and str(v).startswith(("http://", "https://")) and len(str(v)) < 2000:
-                style = 4
-                links.append((ref, str(v)))
+            if ci == link_col and v and str(v).startswith(("http://", "https://")):
+                u = _url(str(v))
+                if len(u) <= 2000 and len(links) < 60000:   # 엑셀 링크 한도(주소 2,079자, 시트당 65,530개) 안에서만
+                    style = 4
+                    links.append((ref, u))
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 cells.append(f'<c r="{ref}" s="{style}"><v>{v}</v></c>')
             elif v is None or v == "":
@@ -120,6 +129,8 @@ def write_xlsx(path: Path, sheets: list[dict]) -> Path:
                    '<Default Extension="xml" ContentType="application/xml"/>'
                    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
                    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+                   + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+                   '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
                    + "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" '
                              'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(n))
                    + "</Types>")
@@ -127,6 +138,8 @@ def write_xlsx(path: Path, sheets: list[dict]) -> Path:
                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                   '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+                   '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
                    "</Relationships>")
         names = []
         for sh in sheets:
@@ -135,7 +148,8 @@ def write_xlsx(path: Path, sheets: list[dict]) -> Path:
         z.writestr("xl/workbook.xml",
                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-                   'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+                   'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                   '<bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="15000" activeTab="0"/></bookViews><sheets>'
                    + "".join(f'<sheet name="{escape(nm)}" sheetId="{i + 1}" r:id="rId{i + 1}"/>' for i, nm in enumerate(names))
                    + "</sheets><definedNames>"
                    + "".join(f'<definedName name="_xlnm._FilterDatabase" localSheetId="{i}" hidden="1">'
@@ -151,8 +165,22 @@ def write_xlsx(path: Path, sheets: list[dict]) -> Path:
                    "</Relationships>")
         z.writestr("xl/styles.xml", STYLES)
         for i, sh in enumerate(sheets):
-            xml, rels = _sheet(sh)
+            xml, rels = _sheet({**sh, "_first": i == 0})
             z.writestr(f"xl/worksheets/sheet{i + 1}.xml", xml)
-            z.writestr(f"xl/worksheets/_rels/sheet{i + 1}.xml.rels", rels)
+            if "<Relationship " in rels:
+                z.writestr(f"xl/worksheets/_rels/sheet{i + 1}.xml.rels", rels)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        z.writestr("docProps/core.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                   'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+                   'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                   '<dc:title>FishWatch 점검 결과</dc:title><dc:creator>FishWatch</dc:creator>'
+                   f'<dcterms:created xsi:type="dcterms:W3CDTF">{now}</dcterms:created>'
+                   f'<dcterms:modified xsi:type="dcterms:W3CDTF">{now}</dcterms:modified></cp:coreProperties>')
+        z.writestr("docProps/app.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+                   '<Application>Microsoft Excel</Application></Properties>')
     tmp.replace(path)
     return path
