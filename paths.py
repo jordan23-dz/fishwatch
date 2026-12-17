@@ -14,7 +14,7 @@ import shutil
 import sys
 from pathlib import Path
 
-VERSION = "1.1.7"
+VERSION = "1.1.8"
 FROZEN = bool(getattr(sys, "frozen", False))
 
 MAC = sys.platform == "darwin"
@@ -47,6 +47,37 @@ else:
 DATA.mkdir(parents=True, exist_ok=True)
 
 
+def downloads_dir() -> Path:
+    """사용자의 '다운로드' 폴더. Windows는 위치를 옮긴 경우(D:\\, OneDrive 등)까지 레지스트리에서 찾는다."""
+    cand = []
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                v, _ = winreg.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")
+                cand.append(Path(os.path.expandvars(v)))
+        except OSError:
+            pass
+    cand += [Path.home() / "Downloads", Path.home() / "다운로드"]
+    for c in cand:
+        if c.is_dir():
+            return c
+    return DATA / "reports"
+
+
+def save_copy(src: Path, folder: Path | None = None) -> Path:
+    """파일을 다운로드 폴더에 복사한다. 같은 이름이 있으면 '(2)'처럼 번호를 붙인다."""
+    folder = folder or downloads_dir()
+    dst = folder / src.name
+    n = 2
+    while dst.exists():
+        dst = folder / f"{src.stem} ({n}){src.suffix}"
+        n += 1
+    shutil.copy2(src, dst)
+    return dst
+
+
 def warm_up() -> None:
     """점검 도중에야 처음 불러오는 표준 모듈을 시작할 때 미리 불러 둔다.
     (exe에서 실행 중 모듈을 늦게 불러오다 백신 잠금에 걸리는 일을 막음)"""
@@ -57,6 +88,7 @@ def warm_up() -> None:
         "naver.com".encode("idna")                     # encodings.idna, unicodedata
         "가".encode("utf-8-sig"); "가".encode("cp949")  # CSV 보고서, 한국어 Windows
         _ur.getproxies()                                # Windows 프록시 설정(winreg)
+        downloads_dir()                                 # 다운로드 폴더 위치(winreg)
         import csv, html, http.client, json, ssl, sqlite3, tomllib, webbrowser  # noqa: F401,E401
         ssl.create_default_context()
     except Exception:

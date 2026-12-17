@@ -21,7 +21,7 @@ if sys.version_info < (3, 11):
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from paths import DATA, EXE_DIR, FROZEN, RES, VERSION, warm_up  # noqa: E402
+from paths import DATA, EXE_DIR, FROZEN, RES, VERSION, downloads_dir, save_copy, warm_up  # noqa: E402
 import os  # noqa: E402
 import subprocess  # noqa: E402
 from analyzer import RULES, analyze  # noqa: E402
@@ -234,8 +234,13 @@ class H(BaseHTTPRequestHandler):
             if not p or not p.exists():
                 self._json({"ok": False, "message": "엑셀 보고서가 아직 없습니다. 점검을 한 번 실행하면 만들어집니다."})
             else:
-                open_folder(p)
-                self._json({"ok": True, "message": f"{p.name}을(를) 엽니다.", "path": str(p)})
+                try:
+                    d = save_copy(p)
+                except OSError as e:
+                    self._json({"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"})
+                    return
+                open_folder(d)
+                self._json({"ok": True, "message": f"다운로드 폴더에 저장하고 엽니다: {d.name}  ({d.parent})", "path": str(d)})
         elif u.path == "/api/export-xlsx":
             self._json(export_list(body))
         elif u.path == "/api/os-schedule":
@@ -287,13 +292,17 @@ def export_list(q: dict) -> dict:
                      ", ".join(x["name"] for x in bad),
                      " / ".join(i["txt"] for x in bad for i in x["items"] if i["sev"] in ("danger", "warn")),
                      p.get("query") or "", p.get("first_seen") or "", p.get("last_seen") or ""])
-    out = DATA / "reports" / f"목록-{datetime.now().strftime('%Y%m%d-%H%M%S')}.xlsx"
+    out = DATA / "reports" / f"FishWatch-목록-{datetime.now().strftime('%Y%m%d-%H%M%S')}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     write_xlsx(out, [{"name": "판매글 목록", "rows": rows, "link_col": 4, "sev_col": 0,
                       "headers": ["등급", "검토", "사이트", "제목", "링크", "작성일", "어종", "사유", "검색어", "최초 발견", "마지막 확인"],
                       "widths": [10, 9, 12, 50, 40, 11, 14, 60, 22, 18, 18]}])
+    try:
+        out = save_copy(out)   # 사용자가 찾기 쉬운 '다운로드' 폴더에 둔다 (앱 보고서 폴더에도 한 부 남음)
+    except OSError as e:
+        return {"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"}
     open_folder(out)
-    return {"ok": True, "message": f"{len(rows)}건을 엑셀로 저장해 엽니다: {out.name}", "path": str(out)}
+    return {"ok": True, "message": f"{len(rows)}건을 다운로드 폴더에 저장하고 엽니다: {out.name}  ({out.parent})", "path": str(out)}
 
 
 def self_command(*args: str) -> list[str]:
