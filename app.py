@@ -175,6 +175,8 @@ class H(BaseHTTPRequestHandler):
                 r["findings"] = json.loads(r["findings"] or "[]")
                 r["extra"] = json.loads(r["extra"] or "{}")
             self._json({"posts": rows, "sites": sites, "total": total, "offset": offset})
+        elif u.path == "/api/stats":
+            self._json(dash_stats())
         elif u.path == "/api/rules":
             self._json(RULES)
         else:
@@ -251,6 +253,57 @@ class H(BaseHTTPRequestHandler):
             self._json([analyze(p, d, body.get("region") or None) for p in posts])
         else:
             self._json({"error": "not found"}, 404)
+
+
+def dash_stats() -> dict:
+    """점검 현황 그래프용 집계: 요약 숫자, 플랫폼별·어종별 건수, 최근 30일 일별 신규."""
+    from datetime import timedelta
+    from collector import active_sites
+    cfg = load_config()
+    db = open_db(cfg)
+    # 실제 점검 결과가 있으면 예시 데이터는 빼고 센다
+    real = db.execute("SELECT COUNT(*) FROM posts WHERE COALESCE(demo,0)=0").fetchone()[0]
+    base = "sev IN ('danger','warn')" + (" AND COALESCE(demo,0)=0" if real else "")
+    one = lambda sql, *a: db.execute(f"SELECT COUNT(*) FROM posts WHERE {base} {sql}", a).fetchone()[0]
+    today = date.today()
+    week = (today - timedelta(days=6)).isoformat()
+    kpi = {"total": one(""), "open": one("AND COALESCE(review,'')=''"),
+           "open_danger": one("AND sev='danger' AND COALESCE(review,'')=''"),
+           "new7": one("AND substr(first_seen,1,10)>=?", week),
+           "reported": one("AND review='제보함'"), "done": one("AND review IN ('확인완료','제보함','오탐')")}
+    # 플랫폼: 점검 대상으로 켜 둔 곳은 0건이어도 모두 보여 준다
+    ccfg = cfg.get("collect", {})
+    names = []
+    src = ccfg.get("sources", ["cafearticle", "blog", "webkr"])
+    if "cafearticle" in src:
+        names.append("네이버 카페")
+    if "blog" in src:
+        names.append("네이버 블로그")
+    if "webkr" in src:
+        names += [x["name"] for x in active_sites(ccfg)]
+    counts = dict(db.execute(f"SELECT site, COUNT(*) FROM posts WHERE {base} GROUP BY site").fetchall())
+    for n in counts:
+        if n and n not in names:
+            names.append(n)
+    sites = sorted(({"name": n, "n": counts.get(n, 0)} for n in names), key=lambda x: -x["n"])
+    # 어종별: 위반 의심·확인 필요로 걸린 어종
+    species: dict[str, int] = {}
+    for (f,) in db.execute(f"SELECT findings FROM posts WHERE {base}"):
+        seen = set()
+        for x in json.loads(f or "[]"):
+            if x.get("sev") in ("danger", "warn") and x.get("name") and x["name"] not in seen:
+                seen.add(x["name"])
+                species[x["name"]] = species.get(x["name"], 0) + 1
+    species_l = sorted(({"name": k, "n": v} for k, v in species.items()), key=lambda x: -x["n"])
+    # 최근 30일 일별 신규 (최초 발견일 기준)
+    start = today - timedelta(days=29)
+    per = dict(db.execute(f"SELECT substr(first_seen,1,10) d, COUNT(*) FROM posts WHERE {base} AND d>=? GROUP BY d",
+                          (start.isoformat(),)).fetchall())
+    days = [{"d": (start + timedelta(days=i)).isoformat(), "n": per.get((start + timedelta(days=i)).isoformat(), 0)}
+            for i in range(30)]
+    sev = dict(db.execute(f"SELECT sev, COUNT(*) FROM posts WHERE {base} GROUP BY sev").fetchall())
+    db.close()
+    return {"kpi": kpi, "sites": sites, "species": species_l, "days": days, "sev": sev, "demo_only": not real}
 
 
 def open_folder(path: Path) -> None:
