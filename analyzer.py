@@ -12,8 +12,54 @@ from pathlib import Path
 
 from paths import RES  # noqa: E402
 
-_DATA = json.loads((RES / "rules.json").read_text(encoding="utf-8"))
-RULES: list[dict] = _DATA["rules"]
+from paths import DATA  # noqa: E402
+
+
+def rules_version(d: dict) -> tuple:
+    """'2026.12.18' 또는 '2026.12.18-2' → 비교용 숫자 묶음"""
+    return tuple(int(x) for x in re.findall(r"\d+", str(d.get("version", "0"))))
+
+
+def valid_rules(d) -> str | None:
+    """기준표 형식 확인. 문제가 없으면 None, 있으면 이유."""
+    if not isinstance(d, dict) or not isinstance(d.get("rules"), list):
+        return "rules 목록이 없습니다"
+    if len(d["rules"]) < 20:
+        return f"어종이 {len(d['rules'])}개뿐입니다"
+    md = re.compile(r"^\d{2}-\d{2}$")
+    for r in d["rules"]:
+        if not isinstance(r, dict) or not r.get("id") or not r.get("n") or not isinstance(r.get("al", []), list):
+            return f"어종 항목 형식 오류: {str(r)[:60]}"
+        for e in r.get("season") or []:
+            if not (md.match(str(e.get("f", ""))) and md.match(str(e.get("t", "")))):
+                return f"{r['n']} 금어기 날짜 형식 오류"
+        sz = r.get("size")
+        if sz and not sz.get("na") and not isinstance(sz.get("lim", 0), (int, float)):
+            return f"{r['n']} 금지체장 형식 오류"
+    if not rules_version(d):
+        return "version이 없습니다"
+    return None
+
+
+UPDATE_PATH = DATA / "rules-update.json"   # GitHub에서 내려받은 기준표
+
+
+def _initial_rules() -> tuple[dict, str]:
+    """앱에 든 기준표와, 내려받아 둔 기준표(DATA/rules.json) 중 새 것을 쓴다."""
+    bundled = json.loads((RES / "rules.json").read_text(encoding="utf-8"))
+    p = UPDATE_PATH
+    if p.exists():
+        try:
+            dl = json.loads(p.read_text(encoding="utf-8"))
+            if not valid_rules(dl) and rules_version(dl) > rules_version(bundled):
+                return dl, "update"
+        except (OSError, ValueError):
+            pass
+    return bundled, "bundled"
+
+
+_DATA, RULES_FROM = _initial_rules()
+RULES: list[dict] = list(_DATA["rules"])
 RULE = {r["id"]: r for r in RULES}
 
 EXCLUDE = ['갑오징어', '대왕오징어', '반딧불오징어', '한치오징어', '창오징어', '화살오징어', '부세조기', '부세굴비', '부세',
@@ -37,21 +83,73 @@ RE_FARM = re.compile(r'양식')
 RE_WILD = re.compile(r'자연산|해녀|물질|낚시|선상|직접\s*(?:잡|채취)|조업|갓\s*잡|잡은|잡아')
 RE_FRESH = re.compile(r'활어|활[전대꽃문낙해소홍광우]|\(활\)|산지\s*직송|당일|오늘|금일|갓\s*잡|방금|조업|생물|선어|위판|산낙지|살아\s*있|채취')
 RE_FROZEN = re.compile(r'냉동|급냉|동결|작년|지난해|지난\s*시즌|비축|재고|반건조|건조|말린|젓갈|염장|훈제|통조림|금어기\s*(?:전|이전|직전)')
+# 금어기 중 어획분을 금어기 뒤에 파는 경우를 가려내는 표현
+RE_STORED = re.compile(r'냉동|급냉|급랭|동결|비축|재고|보관(?:분|품|해|했|중)|쟁여|묵은|작년|지난해|지난\s*시즌|전년')
+# '금어기 해제 첫 조업'처럼 금어기가 끝났다는 말만 있는 경우는 빼고, 금어기 '전·중'에 잡았다는 말을 본다
+RE_SEASON_TALK = re.compile(r'금어기\s*(?:전|이전|직전|중|동안|기간\s*(?:에|중)|에도|인데|라서|라도|때)|금어기\s*(?:에|때)\s*잡|금어기라\s*(?:귀|구하기|비싸|없)')
+# '작년 7월', '지난 여름'처럼 어획 시기를 밝힌 표현
+RE_PAST_MONTH = re.compile(r'(?:작년|지난해|전년|지난)\s*(\d{1,2})\s*월')
+RE_PAST_SEASON = re.compile(r'(?:작년|지난해|전년|지난)\s*(봄|여름|가을|겨울)')
+SEASON_MONTHS = {'봄': [3, 4, 5], '여름': [6, 7, 8], '가을': [9, 10, 11], '겨울': [12, 1, 2]}
+POST_SEASON_DAYS = 30   # 금어기가 끝난 뒤 이 기간 안의 냉동·보관품은 확인 대상
+
+
+def _days_after_end(day: date, t: str) -> int:
+    """가장 최근 금어기 종료일(t)로부터 며칠 지났는지"""
+    m, d = map(int, t.split('-'))
+    e = date(day.year, m, d)
+    if e > day:
+        e = date(day.year - 1, m, d)
+    return (day - e).days
+
+
+def _season_months(e: dict) -> set[int]:
+    fm, fd = map(int, e['f'].split('-'))
+    tm, td = map(int, e['t'].split('-'))
+    out, m = {fm}, fm
+    while m != tm:
+        m = m % 12 + 1
+        out.add(m)
+    return out
+
+
 RE_JUV = re.compile(r'새끼|치어|어린|꼬마|미니|아기|잔챙이')
 SEV = {'ok': 0, 'info': 1, 'warn': 2, 'danger': 3}
 SEV_LABEL = {'danger': '위반 의심', 'warn': '확인 필요', 'info': '참고', 'ok': '기준 내'}
 SPECIAL_MEASURE = ['항문장', '두흉갑장', '체반폭', '외투장']
 
 ALIAS: list[tuple[str, str, bool]] = []
-for _r in RULES:
-    for _a in _r.get('al', []):
-        ALIAS.append((_a, _r['id'], False))
-    for _a in _r.get('weak', []):
-        ALIAS.append((_a, _r['id'], True))
-    for _a in _r.get('female', []):
-        if _a not in _r['al']:
+
+
+def _build_alias() -> None:
+    ALIAS.clear()
+    for _r in RULES:
+        for _a in _r.get('al', []):
             ALIAS.append((_a, _r['id'], False))
-ALIAS.sort(key=lambda x: -len(x[0]))
+        for _a in _r.get('weak', []):
+            ALIAS.append((_a, _r['id'], True))
+        for _a in _r.get('female', []):
+            if _a not in _r.get('al', []):
+                ALIAS.append((_a, _r['id'], False))
+    ALIAS.sort(key=lambda x: -len(x[0]))
+
+
+_build_alias()
+
+
+def rules_info() -> dict:
+    return {"version": _DATA.get("version", ""), "source": _DATA.get("source", ""), "from": RULES_FROM,
+            "law_checked": _DATA.get("law_checked", {}), "count": len(RULES)}
+
+
+def reload_rules(d: dict, origin: str = "update") -> None:
+    """새 기준표로 바꾼다. 다른 모듈이 가진 RULES 목록도 같은 객체라 함께 바뀐다."""
+    global _DATA, RULES_FROM
+    _DATA, RULES_FROM = d, origin
+    RULES[:] = d["rules"]
+    RULE.clear()
+    RULE.update({r["id"]: r for r in RULES})
+    _build_alias()
 
 
 def _mask(text: str) -> str:
@@ -194,7 +292,8 @@ def _max_sev(sevs) -> str:
     return out
 
 
-def analyze(text: str, post_date: date, region_override: str | None = None) -> dict:
+def analyze(text: str, post_date: date, region_override: str | None = None, date_label: str = "게시일",
+            post_days: int | None = None) -> dict:
     """한 판매글을 판독한다. 반환값의 sev 는 ok/info/warn/danger 중 하나."""
     w = _mask(text)
     hits = _find_hits(w)
@@ -321,19 +420,40 @@ def analyze(text: str, post_date: date, region_override: str | None = None) -> d
                    '냉동·건조 등 표현이 있어 금어기 이전 어획분일 수 있습니다(어획일 증빙 확인).' if ctx['frozen'] else
                    '어획 시점이 글에 드러나지 않습니다.')
             lab = f", {in_season['lab']}" if in_season.get('lab') else ''
-            add(s, f"게시일 {_fmt_md(d)}은 금어기({season_text(in_season)}{lab}) 기간입니다. {why}")
+            add(s, f"{date_label} {_fmt_md(d)}은 금어기({season_text(in_season)}{lab}) 기간입니다. {why}")
             if in_season.get('notice'):
                 add('info', f"기간은 {in_season['notice']}.")
             if ps['mode'] == 'unknownRegional':
                 add('info', '이 금어기는 특정 지역에만 적용됩니다. 어획 지역을 지정하면 더 정확해집니다.')
             if rule.get('seasonSusp'):
                 add('info', rule['seasonSusp'] + '.')
-        elif ps['entries']:
+        # ── 금어기 중 잡아 두었다가 금어기 뒤에 파는 경우 (확인 필요까지만) ──
+        if ps['entries'] and not not_caught and not in_season:
+            pdays = POST_SEASON_DAYS if post_days is None else post_days
+            for e in ps['entries']:
+                gap = _days_after_end(post_date, e['t'])
+                if 1 <= gap <= pdays and RE_STORED.search(text):
+                    add(cap('warn'), f"금어기({season_text(e)}) 종료 {gap}일 뒤의 냉동·보관품 판매입니다. "
+                                     "금어기 중 어획분인지 확인이 필요합니다(어획일·위판 기록).")
+                    break
+            mt = RE_SEASON_TALK.search(text)
+            if mt:
+                said = mt.group(0) + re.match(r'[^\s,.!?]*', text[mt.end():]).group(0)   # 표현이 끝나는 낱말까지
+                add(cap('warn'), f"글에 \"{said}\" 표현이 있습니다. 금어기 중 어획분인지 확인이 필요합니다.")
+            months = {int(x) for x in RE_PAST_MONTH.findall(text) if 1 <= int(x) <= 12}
+            for w in RE_PAST_SEASON.findall(text):
+                months |= set(SEASON_MONTHS[w])
+            for e in ps['entries']:
+                if months & _season_months(e):
+                    said = (RE_PAST_MONTH.search(text) or RE_PAST_SEASON.search(text)).group(0)
+                    add(cap('warn'), f"글에 적힌 어획 시기(\"{said}\")가 금어기({season_text(e)})와 겹칩니다. 어획일 확인이 필요합니다.")
+                    break
+        if not in_season and ps['entries']:
             left = _days_until(post_date, ps['entries'][0]['f'])
             if left <= 14:
                 add('info', f"{left}일 뒤 금어기({season_text(ps['entries'][0])}) 시작.")
             else:
-                add('ok', f"게시일은 금어기({', '.join(season_text(e) for e in ps['entries'])}) 밖입니다.")
+                add('ok', f"{date_label}은 금어기({', '.join(season_text(e) for e in ps['entries'])}) 밖입니다.")
 
         if not_caught == 'imp':
             add('info', '수입산 표현이 있습니다. 금어기·금지체장은 국내 해역 포획물에 적용됩니다.')

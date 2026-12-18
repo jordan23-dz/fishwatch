@@ -1,7 +1,7 @@
 """네이버 검색 API로 판매글 후보를 모은다.
 
 - 네이버 카페·블로그: 카페글/블로그 검색 API
-- 스마트스토어·당근·쿠팡·11번가·G마켓·옥션: 웹문서 검색 API에 노출된 문서만 사용
+- 네이버 쇼핑·스마트스토어·당근·쿠팡·11번가·G마켓·옥션 등: 웹문서 검색 API에 노출된 문서만 사용
   (해당 사이트에는 직접 접속하지 않는다)
 """
 from __future__ import annotations
@@ -26,7 +26,8 @@ LEGACY_BASE = "https://openapi.naver.com/v1/search/{kind}.json"  # 2027-06-30까
 # config.toml 의 [collect] sites 로 바꿀 수 있다. overseas=True 이면 판정을 '확인 필요'까지만 올린다.
 # trade=True 는 쇼핑몰·중고거래처럼 글 자체가 판매 글인 사이트(판매 표현이 없어도 판매글로 본다).
 DEFAULT_SITES = [
-    {"name": "네이버 쇼핑", "domains": ["smartstore.naver.com", "shopping.naver.com", "brand.naver.com"], "query": "스마트스토어", "trade": True},
+    {"name": "네이버 쇼핑", "domains": ["shopping.naver.com"], "query": "네이버쇼핑", "trade": True},
+    {"name": "스마트스토어", "domains": ["smartstore.naver.com", "brand.naver.com"], "query": "스마트스토어", "trade": True},
     {"name": "당근", "domains": ["daangn.com"], "query": "당근", "trade": True},
     {"name": "번개장터", "domains": ["bunjang.co.kr"], "query": "번개장터", "trade": True},
     {"name": "쿠팡", "domains": ["coupang.com"], "query": "쿠팡", "trade": True},
@@ -44,8 +45,22 @@ DEFAULT_SITES = [
 API_SITES = [{"name": "네이버 카페", "domains": ["cafe.naver.com"]}, {"name": "네이버 블로그", "domains": ["blog.naver.com"]}]
 
 
+def normalize_sites(sites: list[dict]) -> list[dict]:
+    """예전 설정의 '네이버 쇼핑'(스마트스토어 포함)을 '네이버 쇼핑'과 '스마트스토어' 두 곳으로 나눈다."""
+    out, names = [], {s.get("name") for s in sites}
+    for s in sites:
+        doms = s.get("domains") or []
+        if s.get("name") == "네이버 쇼핑" and "smartstore.naver.com" in doms and "스마트스토어" not in names:
+            on = s.get("enabled", True)
+            out.append({**DEFAULT_SITES[0], "enabled": on})
+            out.append({**DEFAULT_SITES[1], "enabled": on})
+        else:
+            out.append(s)
+    return out
+
+
 def active_sites(ccfg: dict) -> list[dict]:
-    sites = ccfg.get("sites") or DEFAULT_SITES
+    sites = normalize_sites(ccfg.get("sites") or DEFAULT_SITES)
     return [s for s in sites if s.get("enabled", True)]
 
 
@@ -548,6 +563,75 @@ def parse_postdate(s: str | None) -> date | None:
             return datetime.strptime(s, "%Y%m%d").date()
         except ValueError:
             return None
+    return None
+
+
+# 글 제목·요약문에 적힌 날짜 (작성일을 API가 주지 않는 카페·웹문서 글용)
+_DATE_FULL = re.compile(r"(20\d\d)\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})(?!\d)")
+_DATE_MD_KO = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일")
+# 12/17(수), 5/23토, [11.2], (12.17) 처럼 요일·괄호가 붙은 짧은 날짜만 본다 (12.5cm 같은 크기는 제외)
+_DATE_MD = re.compile(r"(?<![\d./])(\d{1,2})\s*[/.]\s*(\d{1,2})(?![\d.])"
+                      r"(?=\s*\(?[월화수목금토일](?:요일)?\)?(?![가-힣])|\s*[)\]])|"
+                      r"(?<=[\[(])(\d{1,2})\s*[/.]\s*(\d{1,2})(?![\d.])")
+# 제목 맨 앞의 "11/2 판매생선", "12.17 활어 입고" (제목 첫머리에 있을 때만)
+_DATE_MD_START = re.compile(r"^\s*[\[(]?(\d{1,2})\s*[/.]\s*(\d{1,2})(?![\d.])(?=\s*[\])]?\s*[가-힣\[(])")
+_DATE_AGO = re.compile(r"(\d{1,3})\s*(분|시간|일|주)\s*전")
+
+
+DATE_SRC = {"api": "작성일", "text": "글에 적힌 날짜", "first_seen": "처음 발견한 날", "today": "점검한 날"}
+
+
+def judge_basis(post_date, extra: dict) -> str:
+    """금어기를 어느 날짜 기준으로 판정했는지 한 줄로."""
+    src = (extra or {}).get("date_src")
+    jd = (extra or {}).get("judge_date") or (str(post_date) if post_date else "")
+    if not jd:
+        return ""
+    return f"{jd} ({DATE_SRC.get(src, '작성일')} 기준)"
+
+
+def text_date(title: str, description: str, today: date) -> date | None:
+    """제목(먼저)·요약문에서 글 쓴 날짜를 찾는다.
+    연도가 없으면 오늘에 가장 가까운 지난 날짜로 본다. 다만 '12/25(목) 방어 예약', '1월 5일 도다리 예약'처럼
+    두 달 안의 앞날이면 판매·예약 날짜이지 글 쓴 날이 아니므로 쓰지 않는다."""
+    from datetime import timedelta
+    soon = today + timedelta(days=2)
+
+    def mk(y: int, m: int, d: int) -> date | None:
+        try:
+            return date(y, m, d)
+        except ValueError:
+            return None
+
+    def md(mo: int, dd: int) -> date | None | bool:
+        if not (1 <= mo <= 12 and 1 <= dd <= 31):
+            return None
+        cands = [c for c in (mk(today.year + k, mo, dd) for k in (-1, 0, 1)) if c]
+        if any(soon < c <= today + timedelta(days=60) for c in cands):
+            return False                       # 앞으로 다가올 날짜 → 글 쓴 날 아님
+        past = [c for c in cands if c <= soon]
+        return max(past) if past else None
+
+    for text in (title or "", description or ""):
+        m = _DATE_FULL.search(text)
+        if m:
+            v = mk(int(m[1]), int(m[2]), int(m[3]))
+            if v and v <= soon:
+                return v
+        hits = list(_DATE_MD_KO.finditer(text)) + list(_DATE_MD.finditer(text))
+        if text is title:
+            hits += list(_DATE_MD_START.finditer(text))
+        for m in sorted(hits, key=lambda x: x.start()):
+            g = [x for x in m.groups() if x]
+            v = md(int(g[0]), int(g[1]))
+            if v:
+                return v
+        m = _DATE_AGO.search(text)
+        if m:
+            n, u = int(m[1]), m[2]
+            return today - timedelta(days={"분": 0, "시간": 0, "일": n, "주": n * 7}[u])
+        if re.search(r"(?<![가-힣])어제(?![가-힣])", text):
+            return today - timedelta(days=1)
     return None
 
 

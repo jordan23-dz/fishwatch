@@ -25,8 +25,9 @@ from paths import DATA, EXE_DIR, FROZEN, RES, VERSION, downloads_dir, save_copy,
 import os  # noqa: E402
 import subprocess  # noqa: E402
 from analyzer import RULES, analyze  # noqa: E402
+from collector import judge_basis  # noqa: E402
 from collector import NaverSearch  # noqa: E402
-from pipeline import cleanup_posts, load_config, open_db, run_once, save_config  # noqa: E402
+from pipeline import STATUSES, cleanup_posts, load_config, open_db, review_filter, run_once, save_config  # noqa: E402
 
 PORT = 8765
 STATE = {"running": False, "log": [], "last": None, "error": None, "progress": None}
@@ -158,10 +159,8 @@ class H(BaseHTTPRequestHandler):
                 sql += " AND sev IN ('danger','warn')"
             if q.get("site"):
                 sql += " AND site=?"; args.append(q["site"])
-            if q.get("review") == "open":
-                sql += " AND COALESCE(review,'')=''"
-            elif q.get("review"):
-                sql += " AND review=?"; args.append(q["review"])
+            rs, ra = review_filter(q.get("review"))
+            sql += rs; args += ra
             db = open_db(load_config())
             total = db.execute(sql.replace("SELECT *", "SELECT COUNT(*)", 1), args).fetchone()[0]
             limit = max(1, min(int(q.get("limit") or 500), 5000))
@@ -175,6 +174,9 @@ class H(BaseHTTPRequestHandler):
                 r["findings"] = json.loads(r["findings"] or "[]")
                 r["extra"] = json.loads(r["extra"] or "{}")
             self._json({"posts": rows, "sites": sites, "total": total, "offset": offset})
+        elif u.path == "/api/update":
+            import updater
+            self._json(updater.status())
         elif u.path == "/api/stats":
             self._json(dash_stats())
         elif u.path == "/api/rules":
@@ -204,9 +206,33 @@ class H(BaseHTTPRequestHandler):
                 cleanup_posts(db, cfg["collect"], log)
                 db.close()
             self._json({"saved": True, "config": masked(cfg)})
+        elif u.path == "/api/export-data":
+            self._json(export_data_file(str(body.get("exporter", "")).strip()[:40]))
+        elif u.path == "/api/import-data":
+            import datashare
+            db = open_db(load_config())
+            try:
+                r = datashare.import_data(db, body.get("data"))
+            except ValueError as e:
+                r = {"ok": False, "message": str(e)}
+            finally:
+                db.close()
+            self._json(r)
+        elif u.path == "/api/update-check":
+            import updater
+            self._json(updater.check_all(load_config(), force=True, log=log))
+        elif u.path == "/api/law-ack":
+            import updater
+            self._json(updater.acknowledge(body.get("name", "")))
         elif u.path == "/api/review":
             db = open_db(load_config())
-            db.execute("UPDATE posts SET review=? WHERE link=?", (body.get("review", ""), body.get("link")))
+            rv = body.get("review", "") or ""
+            if rv and rv not in STATUSES:
+                self._json({"ok": False, "error": f"알 수 없는 처리 상태: {rv}"}, 400)
+                db.close()
+                return
+            db.execute("UPDATE posts SET review=?, review_at=? WHERE link=?",
+                       (rv, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), body.get("link")))
             db.commit(); db.close()
             self._json({"ok": True})
         elif u.path == "/api/testkey":
@@ -270,7 +296,8 @@ def dash_stats() -> dict:
     kpi = {"total": one(""), "open": one("AND COALESCE(review,'')=''"),
            "open_danger": one("AND sev='danger' AND COALESCE(review,'')=''"),
            "new7": one("AND substr(first_seen,1,10)>=?", week),
-           "reported": one("AND review='제보함'"), "done": one("AND review IN ('확인완료','제보함','오탐')")}
+           "active": one("AND review IN ('검토중','차단요청','보류')"), "blocked": one("AND review='차단완료'"),
+           "referred": one("AND review='수사의뢰'"), "done": one("AND review IN ('차단완료','오탐','확인완료')")}
     # 플랫폼: 점검 대상으로 켜 둔 곳은 0건이어도 모두 보여 준다
     ccfg = cfg.get("collect", {})
     names = []
@@ -309,6 +336,39 @@ def dash_stats() -> dict:
     return {"kpi": kpi, "sites": sites, "species": species_l, "days": days, "sev": sev, "demo_only": not real}
 
 
+def export_data_file(exporter: str = "") -> dict:
+    """처리 기록 파일(.fwdata)을 다운로드 폴더에 만든다."""
+    import datashare
+    db = open_db(load_config())
+    data = datashare.export_data(db, exporter)
+    db.close()
+    if not data["count"]:
+        return {"ok": False, "message": "내보낼 판매글이 없습니다(예시 데이터는 빼고 내보냅니다)."}
+    out = DATA / "reports" / f"FishWatch-처리기록-{datetime.now().strftime('%Y%m%d-%H%M')}.fwdata"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    try:
+        out = save_copy(out)
+    except OSError as e:
+        return {"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"}
+    reveal(out)
+    return {"ok": True, "count": data["count"], "path": str(out),
+            "message": f"판매글 {data['count']:,}건의 처리 기록을 다운로드 폴더에 저장했습니다: {out.name}"}
+
+
+def reveal(path: Path) -> None:
+    """탐색기(파인더)에서 파일을 선택한 채로 폴더를 연다."""
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+    except OSError:
+        pass
+
+
 def open_folder(path: Path) -> None:
     if os.name == "nt":
         os.startfile(str(path))  # noqa: S606 - 탐색기로 폴더 열기
@@ -331,10 +391,8 @@ def export_list(q: dict) -> dict:
         sql += " AND sev IN ('danger','warn')"
     if q.get("site"):
         sql += " AND site=?"; args.append(q["site"])
-    if q.get("review") == "open":
-        sql += " AND COALESCE(review,'')=''"
-    elif q.get("review"):
-        sql += " AND review=?"; args.append(q["review"])
+    rs, ra = review_filter(q.get("review"))
+    sql += rs; args += ra
     sql += " ORDER BY CASE sev WHEN 'danger' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, first_seen DESC"
     db = open_db(load_config())
     cols = [c[0] for c in db.execute("SELECT * FROM posts LIMIT 0").description]
@@ -344,15 +402,17 @@ def export_list(q: dict) -> dict:
     for p in posts:
         f = json.loads(p.get("findings") or "[]")
         bad = [x for x in f if x.get("sev") in ("danger", "warn")] or f
-        rows.append([SEV_KO.get(p["sev"], p["sev"]), p.get("review") or "", p["site"], p["title"], p["link"], p.get("post_date") or "",
+        ex = json.loads(p.get("extra") or "{}")
+        rows.append([SEV_KO.get(p["sev"], p["sev"]), p.get("review") or "신규", p["site"], p["title"], p["link"], p.get("post_date") or "",
+                     judge_basis(p.get("post_date"), ex),
                      ", ".join(x["name"] for x in bad),
                      " / ".join(i["txt"] for x in bad for i in x["items"] if i["sev"] in ("danger", "warn")),
                      p.get("query") or "", p.get("first_seen") or "", p.get("last_seen") or ""])
     out = DATA / "reports" / f"FishWatch-목록-{datetime.now().strftime('%Y%m%d-%H%M%S')}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     write_xlsx(out, [{"name": "판매글 목록", "rows": rows, "link_col": 4, "sev_col": 0,
-                      "headers": ["등급", "검토", "사이트", "제목", "링크", "작성일", "어종", "사유", "검색어", "최초 발견", "마지막 확인"],
-                      "widths": [10, 9, 12, 50, 40, 11, 14, 60, 22, 18, 18]}])
+                      "headers": ["등급", "처리 상태", "사이트", "제목", "링크", "작성일", "금어기 판정 기준일", "어종", "사유", "검색어", "최초 발견", "마지막 확인"],
+                      "widths": [10, 9, 12, 50, 40, 11, 26, 14, 60, 22, 18, 18]}])
     try:
         out = save_copy(out)   # 사용자가 찾기 쉬운 '다운로드' 폴더에 둔다 (앱 보고서 폴더에도 한 부 남음)
     except OSError as e:
@@ -451,6 +511,15 @@ def main():
         webbrowser.open(f"http://127.0.0.1:{PORT}")
         return
     threading.Thread(target=scheduler, daemon=True).start()
+
+    def _update_on_start():   # 앱을 켤 때 새 기준표·법령 개정 확인 (12시간에 한 번)
+        try:
+            import updater
+            updater.check_all(load_config(), log=log)
+        except Exception:  # noqa: BLE001
+            pass
+    if "--no-update" not in sys.argv:
+        threading.Thread(target=_update_on_start, daemon=True).start()
     try:  # 앱을 켤 때 지금 기준에 맞지 않는 이전 글 정리
         cfg = load_config()
         db = open_db(cfg)

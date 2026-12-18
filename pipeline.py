@@ -10,7 +10,7 @@ from pathlib import Path
 
 from analyzer import SEV, analyze, in_season_rules
 from collector import (DEFAULT_EXCLUDE, EXCLUDE_LABEL, AuthError, MockSearch, NaverSearch, active_sites, collect,
-                       exclude_reason, is_trade, site_query_words, title_has_species)
+                       exclude_reason, is_trade, site_query_words, text_date, title_has_species)
 from report import write_reports
 
 from paths import DATA, RES
@@ -24,11 +24,13 @@ RISK_TERMS = ["총알오징어", "한입오징어", "풀치", "고도리", "상�
 
 DEFAULT_CONFIG = {
     "naver": {"provider": "hub", "client_id": "", "client_secret": ""},
-    "collect": {"sources": ["cafearticle", "blog", "webkr"], "max_calls": 800, "region": "",
+    "collect": {"sources": ["cafearticle", "blog", "webkr"], "max_calls": 800, "post_season_days": 30, "region": "",
                 "extra_queries": ["자연산 광어 판매", "자연산 우럭 판매", "자연산 전복 판매", "대문어 판매"],
                 "exclude": list(DEFAULT_EXCLUDE), "title_species": True},
     "report": {"min_severity": "warn", "out_dir": "reports", "database": "fishwatch.db"},
     "app": {"auto_run": False, "run_time": "08:47"},
+    # 기준표 원격 업데이트(GitHub rules.json)와 법령 개정 알림(국가법령정보센터 Open API)
+    "update": {"auto_rules": True, "rules_url": "", "law_check": True, "law_oc": ""},
 }
 
 
@@ -96,9 +98,33 @@ def overseas_cap(r: dict, site: str) -> None:
 _SCHEMA_READY: set = set()
 
 
+# 판매글 처리 상태 (비어 있으면 '신규')
+STATUSES = ["검토중", "차단요청", "차단완료", "수사의뢰", "보류", "오탐", "확인완료"]
+ST_ACTIVE = ["검토중", "차단요청", "수사의뢰", "보류"]
+ST_CLOSED = ["차단완료", "오탐", "확인완료"]
+
+
+def review_filter(review: str | None) -> tuple[str, list]:
+    """목록·엑셀용 처리 상태 조건 (open=신규, active=처리 중, closed=처리 끝)"""
+    if review == "open":
+        return " AND COALESCE(review,'')=''", []
+    if review in ("active", "closed"):
+        lst = ST_ACTIVE if review == "active" else ST_CLOSED
+        return f" AND review IN ({','.join('?' * len(lst))})", list(lst)
+    if review:
+        return " AND review=?", [review]
+    return "", []
+
+
 def cleanup_posts(db: sqlite3.Connection, ccfg: dict, log=print) -> int:
     """지금 기준(판매 글 아님·제목에 어종 없음·수산물 아님·가공·수입·양식·무관한 주제)에 맞지 않는 이전 글을 목록에서 정리한다.
-    검토 표시(확인 완료·제보함·오탐)한 글은 남긴다. 앱을 켤 때·설정을 저장할 때·점검할 때 실행."""
+    처리 상태를 정한 글(검토중·차단요청·차단완료·수사의뢰·보류·오탐·확인완료)은 남긴다. 앱을 켤 때·설정을 저장할 때·점검할 때 실행."""
+    # 예전 처리 상태 '제보함'은 '수사의뢰'로 바꾼다
+    db.execute("UPDATE posts SET review='수사의뢰' WHERE review='제보함'")
+    # 예전에 '네이버 쇼핑'으로 묶여 있던 스마트스토어 글을 '스마트스토어'로 옮긴다
+    db.execute("UPDATE posts SET site='스마트스토어' WHERE site='네이버 쇼핑' AND "
+               "(link LIKE '%smartstore.naver.com%' OR link LIKE '%brand.naver.com%')")
+    db.commit()
     trade_names = {s["name"] for s in active_sites(ccfg) if s.get("trade")}
     overseas_names = {s["name"] for s in (ccfg.get("sites") or []) if s.get("overseas")} | {"테무", "알리익스프레스"}
     excl = ccfg.get("exclude", DEFAULT_EXCLUDE)
@@ -129,6 +155,8 @@ def open_db(cfg: dict) -> sqlite3.Connection:
         db.execute("ALTER TABLE posts ADD COLUMN review TEXT DEFAULT ''")
     if "demo" not in cols:  # 예시 데이터로 만든 글 표시 (실제 점검 때 지움)
         db.execute("ALTER TABLE posts ADD COLUMN demo INTEGER DEFAULT 0")
+    if "review_at" not in cols:  # 처리 상태를 바꾼 때 (처리 기록을 합칠 때 더 최근 것을 남기려고)
+        db.execute("ALTER TABLE posts ADD COLUMN review_at TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS runs(
         id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, mock INTEGER,
         calls INTEGER, candidates INTEGER, danger INTEGER, warn INTEGER, new INTEGER, report TEXT, error TEXT)""")
@@ -144,6 +172,12 @@ def open_db(cfg: dict) -> sqlite3.Connection:
 def run_once(cfg: dict, mock: bool = False, day: date | None = None, log=print, progress=None) -> dict:
     """점검 1회. 실패하면 실패 기록을 남기고 예외를 그대로 올린다."""
     started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if not mock:   # 새 기준표·법령 개정 확인 (12시간에 한 번, 실패해도 점검은 계속)
+        try:
+            import updater
+            updater.check_all(cfg, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"[업데이트] 확인하지 못했습니다: {e}")
     try:
         return _run(cfg, mock, day or date.today(), started, log, progress)
     except Exception as e:
@@ -193,20 +227,36 @@ def _run(cfg: dict, mock: bool, day: date, started: str, log, progress=None) -> 
     rows, new_links = [], set()
     no_species = 0
     for it in items:
-        r = analyze(it.text, it.post_date or day, region)
+        # 금어기는 '글을 올린 날' 기준으로 본다:
+        #   ① 검색 API가 준 작성일 → ② 제목·요약문에 적힌 날짜 → ③ 예전에 처음 발견한 날 → ④ 오늘(점검일)
+        prev = db.execute("SELECT first_seen, post_date FROM posts WHERE link=?", (it.link,)).fetchone()
+        if it.post_date:
+            it.extra["date_src"] = "api"
+        elif (td := text_date(it.title, it.description, day)):
+            it.post_date, it.extra["date_src"] = td, "text"
+        elif prev and prev[1]:
+            it.post_date, it.extra["date_src"] = date.fromisoformat(prev[1][:10]), "text"
+        basis = it.post_date
+        if not basis and prev and prev[0]:
+            basis, it.extra["date_src"] = date.fromisoformat(str(prev[0])[:10]), "first_seen"
+        if not basis:
+            basis, it.extra["date_src"] = day, "today"
+        it.extra["judge_date"] = basis.isoformat()
+        label = {"first_seen": "처음 발견한 날", "today": "점검일(작성일 미상)"}.get(it.extra["date_src"], "게시일")
+        r = analyze(it.text, basis, region, label, int(ccfg.get("post_season_days", 30)))
         if not r["findings"]:
             no_species += 1
             continue
         if it.extra.get("overseas"):
             overseas_cap(r, it.site)
-        prev = db.execute("SELECT first_seen FROM posts WHERE link=?", (it.link,)).fetchone()
         first = prev[0] if prev else started
         if not prev:
             new_links.add(it.link)
         db.execute("""INSERT INTO posts(link,site,source,query,title,description,post_date,first_seen,last_seen,sev,findings,extra,demo)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(link) DO UPDATE SET last_seen=excluded.last_seen, sev=excluded.sev, findings=excluded.findings,
-            title=excluded.title, description=excluded.description""",
+            title=excluded.title, description=excluded.description, extra=excluded.extra,
+            post_date=COALESCE(excluded.post_date, posts.post_date)""",
                    (it.link, it.site, it.source, it.query, it.title, it.description,
                     it.post_date.isoformat() if it.post_date else None, first, started, r["sev"],
                     json.dumps(r["findings"], ensure_ascii=False), json.dumps(it.extra, ensure_ascii=False), int(mock)))

@@ -97,7 +97,12 @@ button.hb:hover{background:var(--sunk)}
 .fd{margin-top:6px;font-size:13.5px}.fd b{font-size:14px}.fd ul{margin:3px 0 0;padding-left:18px}
 .law{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
 .meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-top:8px;font-size:12px;color:var(--muted)}
-.review{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+.review{display:flex;gap:6px;margin-left:auto;align-items:center}
+.review select{font:inherit;font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+.pill.st{background:transparent;border:1px solid var(--line);color:var(--muted);font-weight:600}
+.pill.st.new{border-color:var(--accent);color:var(--accent)}
+.pill.st.act{border-color:var(--warn);color:var(--warn)}
+.pill.st.fin{border-color:var(--ok);color:var(--ok)}
 .empty{padding:28px;text-align:center;color:var(--muted)}
 
 /* 직접 판독 */
@@ -148,11 +153,12 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
 
 <!-- 점검 현황 -->
 <section id="tab-dash">
+  <div class="banner" id="lawAlert" hidden></div>
   <div class="banner" id="nokey" hidden>네이버 API 키가 아직 없습니다. 키 없이도 "예시 데이터로 시험"은 할 수 있습니다.
     <button class="btn sm" data-goto="settings">키 입력하러 가기</button></div>
   <div class="top">
     <div class="panel">
-      <div class="muted">검토 대기 중인 의심 판매글</div>
+      <div class="muted">신규(처리 상태 미지정) 의심 판매글</div>
       <div class="big"><b id="openCnt">0</b><span>건</span></div>
       <div class="muted" id="lastRun">아직 점검 기록이 없습니다.</div>
       <div id="prog" hidden><div class="pbar"><i id="pfill"></i></div><div class="muted" id="ptext"></div></div>
@@ -181,8 +187,8 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
   <div class="filters">
     <select id="fSev" aria-label="등급"><option value="">위반 의심 + 확인 필요</option><option value="danger">위반 의심만</option><option value="warn">확인 필요만</option><option value="info">참고</option></select>
     <select id="fSite" aria-label="사이트"><option value="">모든 사이트</option></select>
-    <select id="fReview" aria-label="검토 상태"><option value="open">미검토</option><option value="">전체</option><option value="확인완료">확인 완료</option><option value="제보함">제보함</option><option value="오탐">오탐</option></select>
-    <button class="btn" id="exportXlsx" style="padding:6px 10px;font-size:13px" title="지금 고른 등급·사이트·검토 상태의 판매글 전체를 검토 표시와 함께 다운로드 폴더에 엑셀로 저장합니다">지금 목록 엑셀로 저장</button>
+    <select id="fReview" aria-label="처리 상태"><option value="open">신규 (미검토)</option><option value="active">처리 중 (검토중·차단요청·수사의뢰·보류)</option><option value="closed">처리 끝 (차단완료·확인완료·오탐)</option><option value="">모든 상태</option><option value="검토중">검토중</option><option value="차단요청">차단요청</option><option value="차단완료">차단완료</option><option value="수사의뢰">수사의뢰</option><option value="보류">보류</option><option value="오탐">오탐</option><option value="확인완료">확인완료</option></select>
+    <button class="btn" id="exportXlsx" style="padding:6px 10px;font-size:13px" title="지금 고른 등급·사이트·처리 상태의 판매글 전체를 처리 상태와 함께 다운로드 폴더에 엑셀로 저장합니다">지금 목록 엑셀로 저장</button>
     <label class="muted" for="fLimit">한 번에</label><select id="fLimit" aria-label="한 번에 표시할 개수"><option value="100">100건</option><option value="500" selected>500건</option><option value="1000">1,000건</option><option value="2000">2,000건</option></select>
     <span class="muted" id="postCount"></span>
   </div>
@@ -230,7 +236,7 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
       <fieldset><legend>수집 대상</legend><div class="checks">
         <label><input type="checkbox" value="cafearticle" class="src"> 네이버 카페</label>
         <label><input type="checkbox" value="blog" class="src"> 네이버 블로그</label>
-        <label><input type="checkbox" value="webkr" class="src"> 웹문서(스마트스토어·당근·번개장터·쿠팡·11번가·G마켓·옥션·롯데ON·SSG·카카오·다음카페·밴드·테무·알리)</label>
+        <label><input type="checkbox" value="webkr" class="src"> 웹문서(네이버 쇼핑·스마트스토어·당근·번개장터·쿠팡·11번가·G마켓·옥션·롯데ON·SSG·카카오·다음카페·밴드·테무·알리)</label>
       </div></fieldset>
       <fieldset><legend>점검에서 제외</legend><div class="checks">
         <label><input type="checkbox" id="sTitleSp"> 제목에 규제 어종 이름이 없는 글 (끄면 "오늘 잡은 것들 팝니다"처럼 본문에만 어종이 있는 글도 점검)</label>
@@ -241,6 +247,8 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
       </div></fieldset>
       <div class="row" style="margin:0">
         <div class="field"><label for="sMax">1회 API 호출 상한</label><input type="number" id="sMax" min="10" max="5000" step="10" style="width:120px"></div>
+        <div class="field"><label for="sPostDays">금어기 직후 냉동·보관품 확인 기간</label><input type="number" id="sPostDays" min="0" max="180" step="1" style="width:120px"> 일
+          <p class="muted" style="margin:4px 0 0">금어기가 끝난 뒤 이 기간 안에 '냉동·급랭·보관·작년' 표현과 함께 파는 국산 규제 어종은 금어기 중 어획분일 수 있어 <b>확인 필요</b>로 표시합니다. 0이면 끕니다.</p></div>
         <div class="field"><label for="sRegion">어획 지역 고정</label><select id="sRegion"></select></div>
         <div class="field"><label for="sMin">현황에 올릴 최소 등급</label><select id="sMin"><option value="warn">확인 필요 이상</option><option value="danger">위반 의심만</option><option value="info">참고까지</option></select></div>
       </div>
@@ -269,6 +277,27 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
         <li>목록의 <b>[인증 정보]</b>에서 Client ID와 Client Secret을 복사해 왼쪽 칸에 붙여넣고 저장합니다.</li>
       </ol>
       <p class="muted">계정의 IAM 키(Access Key)는 쓸 수 없습니다. 키는 이 컴퓨터의 config.toml에만 저장되고, 화면에는 다시 표시되지 않습니다.</p>
+    </div>
+    <div class="panel">
+      <h2>처리 기록 주고받기</h2>
+      <p class="muted" style="margin:0 0 8px">다른 직원에게 지금까지 모은 판매글과 처리 상태(검토중·차단요청·수사의뢰 등)를 그대로 넘겨줍니다. 파일에는 API 키·설정이 들어가지 않습니다. PC·안드로이드 앱끼리 주고받을 수 있습니다.</p>
+      <div class="field"><label for="dxWho">보내는 사람 (선택)</label><input id="dxWho" placeholder="예: 수산정책과 지민근" style="width:260px" maxlength="40"></div>
+      <div class="actions" style="margin:8px 0 0"><button class="btn sm" type="button" id="dxExport">처리 기록 내보내기</button>
+        <button class="btn sm" type="button" id="dxImport">처리 기록 가져오기</button><input type="file" id="dxFile" accept=".fwdata,.json,application/json" hidden></div>
+      <p class="muted" style="margin:8px 0 0">가져올 때 같은 글이 이미 있으면 처리 상태는 <b>더 최근에 바꾼 쪽</b>을 남깁니다. 여러 사람의 파일을 차례로 가져와 합칠 수 있습니다. 처리 기록에는 내부 업무 정보가 들어 있으니 기관 안에서만 주고받으세요.</p>
+      <div class="muted" style="margin:6px 0 0" id="dxStatus"></div>
+    </div>
+    <div class="panel">
+      <h2>기준표·법령 업데이트</h2>
+      <p class="muted" style="margin:0 0 8px" id="rulesInfo"></p>
+      <label style="display:block;margin:4px 0"><input type="checkbox" id="uRules"> 새 기준표 자동으로 받기 (GitHub의 rules.json, 12시간마다 확인)</label>
+      <label style="display:block;margin:4px 0"><input type="checkbox" id="uLaw"> 법령 개정 알림 (수산자원관리법·시행령, 12시간마다 확인)</label>
+      <div class="field" style="margin-top:8px"><label for="uOc">국가법령정보 Open API ID (OC)</label><input id="uOc" placeholder="사용 신청한 이메일 ID의 @ 앞부분" style="width:260px" autocomplete="off"></div>
+      <p class="muted" style="margin:4px 0 8px">법령 개정 알림에만 필요합니다. <a href="https://open.law.go.kr" target="_blank" rel="noopener">open.law.go.kr</a>에서 회원가입 후 [OPEN API 신청]으로 무료 신청합니다(서버장비 IP 칸에는 이 PC의 공인 IP를 적으면 됩니다).</p>
+      <details style="margin:0 0 8px"><summary class="muted">기준표 받을 주소 바꾸기 (고급)</summary>
+        <div class="field" style="margin-top:6px"><input id="uUrl" placeholder="비워 두면 jordan23-dz/fishwatch 저장소의 rules.json" style="width:100%"></div></details>
+      <div class="actions" style="margin:0"><button class="btn sm" type="button" id="uCheck">지금 확인</button></div>
+      <div class="muted" style="margin:8px 0 0;white-space:pre-line" id="uStatus"></div>
     </div>
     <div class="panel">
       <h2>앱 정보</h2>
@@ -322,7 +351,7 @@ async function refresh(){
   $('#log').hidden=!showLog; $('#logTitle').textContent=state.running?'점검 진행 상황':'점검 기록';
   if(showLog){ $('#log').textContent=state.log.join('\n')+(state.error?`\n\n${state.error}`:''); $('#log').scrollTop=1e9; }
   $('#runsBox').innerHTML=state.runs.length?`<table class="runs"><tr><th>시작</th><th>후보</th><th>위반 의심</th><th>확인 필요</th><th>신규</th><th>호출</th></tr>${state.runs.slice(0,showLog?3:8).map(r=>r.error?`<tr><td>${esc(r.started.slice(5,16))}${r.mock?' · 예시':''}</td><td colspan="5" style="color:var(--danger)">실패</td></tr>`:`<tr><td>${esc(r.started.slice(5,16))}${r.mock?' · 예시':' · 실제'}</td><td>${r.candidates}</td><td>${r.danger}</td><td>${r.warn}</td><td>${r.new}</td><td>${r.calls}</td></tr>`).join('')}</table>`:(showLog?'':'<p class="muted">점검을 실행하면 여기에 기록이 쌓입니다.</p>');
-  if(wasRunning && !state.running){ loadPostsInner.reset=true; loadPosts(); loadStats(); toast(state.error?'점검이 실패했습니다':'점검을 마쳤습니다. [엑셀 보고서 받기]로 결과 엑셀 파일을 다운로드 폴더에 받을 수 있습니다'); }
+  if(wasRunning && !state.running){ loadPostsInner.reset=true; loadPosts(); loadStats(); loadUpdate(); toast(state.error?'점검이 실패했습니다':'점검을 마쳤습니다. [엑셀 보고서 받기]로 결과 엑셀 파일을 다운로드 폴더에 받을 수 있습니다'); }
   wasRunning=state.running;
   clearTimeout(refresh.t); refresh.t=setTimeout(refresh,state.running?1200:8000);
 }
@@ -339,17 +368,28 @@ $('#runReal').onclick=()=>run(false); $('#runMock').onclick=()=>run(true);
 /* 판매글 목록: 한 번에 [표시 개수]만큼 불러오고 [더 보기]로 이어 붙인다 */
 let shown=[], listTotal=0;
 const SEV_ORDER={danger:0,warn:1,info:2,ok:3};
+/* 작성일과, 금어기를 어느 날짜 기준으로 판정했는지 */
+function dateLabel(p){
+  const src=p.extra.date_src, jd=p.extra.judge_date;
+  let s=p.post_date?'작성일 '+esc(p.post_date)+(src==='text'?' (글에 적힌 날짜)':''):'작성일 미상';
+  if(src==='first_seen'||src==='today') s+=` · 금어기는 ${esc(jd)}(${src==='first_seen'?'처음 발견한 날':'점검한 날'}) 기준`;
+  return s;
+}
+/* 처리 상태: 비어 있으면 '신규' */
+const STATUSES=['검토중','차단요청','차단완료','수사의뢰','보류','오탐','확인완료'];
+const ST_ACTIVE=['검토중','차단요청','수사의뢰','보류'], ST_CLOSED=['차단완료','오탐','확인완료'];
+function stPill(r){ const c=!r?'new':ST_CLOSED.includes(r)?'fin':ST_ACTIVE.includes(r)?'act':''; return `<span class="pill st ${c}">${esc(r||'신규')}</span>`; }
 function cardHTML(p,i){
   const fs=p.findings.filter(f=>['danger','warn'].includes(f.sev)||p.sev==='info');
   const who=p.extra.cafename||p.extra.bloggername||'';
-  return `<article class="card ${p.sev} ${p.review?'done':''}" data-i="${i}"><div class="stripe"></div><div style="min-width:0">
-      <div class="head"><span class="pill s-${p.sev}">${SEV_LABEL[p.sev]}</span>${p.demo?'<span class="pill s-info">예시 데이터</span>':''}<span class="site">${esc(p.site)}</span>
+  return `<article class="card ${p.sev} ${ST_CLOSED.includes(p.review)?'done':''}" data-i="${i}"><div class="stripe"></div><div style="min-width:0">
+      <div class="head"><span class="pill s-${p.sev}">${SEV_LABEL[p.sev]}</span>${stPill(p.review)}${p.demo?'<span class="pill s-info">예시 데이터</span>':''}<span class="site">${esc(p.site)}</span>
         <a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)||'(제목 없음)'}</a></div>
       <div class="desc">${esc(p.description)}</div>
       ${fs.map(f=>`<div class="fd"><b>${esc(f.name)}</b> <span class="pill s-${f.sev}">${SEV_LABEL[f.sev]}</span> <span class="law">${esc(f.law)}</span>
         <ul>${f.items.filter(i=>['danger','warn'].includes(i.sev)||f.sev==='info').map(i=>`<li>${esc(i.txt)}</li>`).join('')}</ul></div>`).join('')}
-      <div class="meta">${who?`<span>${esc(who)}</span>`:''}<span>${p.post_date?'작성일 '+esc(p.post_date):'작성일 미상'}</span><span>최초 발견 ${esc(String(p.first_seen).slice(0,16))}</span>
-        <div class="review">${['확인완료','제보함','오탐'].map(v=>`<button class="btn sm ${p.review===v?'on':''}" data-v="${v}">${v==='확인완료'?'확인 완료':v}</button>`).join('')}</div></div>
+      <div class="meta">${who?`<span>${esc(who)}</span>`:''}<span>${dateLabel(p)}</span><span>최초 발견 ${esc(String(p.first_seen).slice(0,16))}</span>
+        <label class="review">처리 상태 <select aria-label="처리 상태"><option value="">신규</option>${STATUSES.map(v=>`<option ${p.review===v?'selected':''}>${v}</option>`).join('')}</select></label></div>
     </div></article>`;
 }
 function emptyHTML(){
@@ -390,14 +430,62 @@ async function loadMore(all){
   finally{ btns.forEach(b=>b.disabled=false); }
 }
 /* 검토 표시: 목록을 다시 불러오지 않고 그 카드만 바꾼다 (보던 위치 유지) */
-$('#posts').addEventListener('click',async e=>{
-  const b=e.target.closest('.review button'); if(!b) return;
-  const card=b.closest('.card'); const i=+card.dataset.i; const p=shown[i];
-  const v=b.classList.contains('on')?'':b.dataset.v;
-  try{ await api('/api/review',{link:p.link,review:v}); }catch(err){ toast('저장하지 못했습니다: '+err.message); return; }
+$('#posts').addEventListener('change',async e=>{
+  const sel=e.target.closest('.review select'); if(!sel) return;
+  const card=sel.closest('.card'); const i=+card.dataset.i; const p=shown[i];
+  const v=sel.value;
+  try{ await api('/api/review',{link:p.link,review:v}); }catch(err){ toast('저장하지 못했습니다: '+err.message); sel.value=p.review||''; return; }
   p.review=v; card.outerHTML=cardHTML(p,i); loadStats();
-  toast(v?`"${b.textContent}"로 표시했습니다`:'표시를 지웠습니다'); refreshCount();
+  toast(`"${v||'신규'}"(으)로 바꿨습니다`); refreshCount();
 });
+/* ---------- 처리 기록 주고받기 ---------- */
+try{ $('#dxWho').value=localStorage.getItem('fwExporter')||''; }catch(e){}
+$('#dxExport').onclick=async()=>{
+  const who=$('#dxWho').value.trim(); try{ localStorage.setItem('fwExporter',who); }catch(e){}
+  const b=$('#dxExport'); b.disabled=true;
+  try{ const r=await api('/api/export-data',{exporter:who}); toast(r.message); $('#dxStatus').textContent=r.message; }
+  catch(e){ toast('내보내지 못했습니다: '+e.message); }
+  b.disabled=false;
+};
+$('#dxImport').onclick=()=>$('#dxFile').click();
+$('#dxFile').onchange=async()=>{
+  const f=$('#dxFile').files[0]; $('#dxFile').value=''; if(!f) return;
+  let data; try{ data=JSON.parse(await f.text()); }catch(e){ toast('FishWatch 처리 기록 파일이 아닙니다'); return; }
+  if(data.format!=='fishwatch-data'){ toast('FishWatch 처리 기록 파일이 아닙니다'); return; }
+  $('#dxStatus').textContent=`${f.name} (${(data.count||0).toLocaleString()}건) 가져오는 중…`;
+  try{
+    const r=await api('/api/import-data',{data});
+    $('#dxStatus').textContent=r.message; toast(r.message);
+    if(r.ok){ loadPostsInner.reset=true; shown=[]; loadPosts(); loadStats(); refresh(); }
+  }catch(e){ $('#dxStatus').textContent='가져오지 못했습니다: '+e.message; }
+};
+
+/* ---------- 기준표·법령 업데이트 ---------- */
+const fmtYmd=s=>/^\d{8}$/.test(s||'')?`${s.slice(0,4)}.${+s.slice(4,6)}.${+s.slice(6)}`:(s||'');
+function renderUpdate(u){
+  const r=u.rules||{}, rc=u.rules_check||{}, lw=u.laws||{};
+  $('#rulesInfo').textContent=`지금 쓰는 기준표: ${r.version||'?'} (${r.from==='update'?'자동 업데이트로 받은 것':'앱에 들어 있는 것'}) · ${r.count||0}종 · ${r.source||''}`;
+  const lines=[];
+  if(rc.checked) lines.push(`기준표 확인 ${rc.checked.slice(0,16)}: `+(rc.ok?(rc.updated?`새 기준표 받음 (${rc.updated})`:`최신입니다 (저장소 ${rc.remote_version})`):`확인 실패 — ${rc.error||''}`));
+  if(lw.checked) lines.push(`법령 확인 ${lw.checked.slice(0,16)}: `+Object.values(lw.laws||{}).map(l=>`${l.name} 최근 공포 ${fmtYmd(l.promulgated)}${l.changed?' (새 개정!)':''}`).join(' · ')
+    +((lw.errors||[]).length?` / ${lw.errors.join(' / ')}`:''));
+  $('#uStatus').textContent=lines.join('\n')||'아직 확인한 적이 없습니다.';
+  const al=u.alerts||[], b=$('#lawAlert');
+  b.hidden=!al.length;
+  b.innerHTML=al.map(l=>`<span>⚖️ ${esc(l.name)}이(가) ${esc(fmtYmd(l.promulgated))} 개정되었습니다${l.kind?' ('+esc(l.kind)+')':''}${l.enforced?` · 시행 ${esc(fmtYmd(l.enforced))}`:''}. 기준표가 반영한 개정은 ${esc(fmtYmd(l.baseline))}까지입니다. 금어기·금지체장(별표1·2)이 바뀌었는지 확인하세요.</span>
+    ${l.link?`<a class="btn sm" href="${esc(l.link)}" target="_blank" rel="noopener">개정 내용 보기</a>`:''}<button class="btn sm" type="button" data-ack="${esc(l.name)}">확인함</button>`).join('<br>');
+}
+async function loadUpdate(){ try{ renderUpdate(await api('/api/update')); }catch(e){} }
+$('#lawAlert').addEventListener('click',async e=>{
+  const b=e.target.closest('[data-ack]'); if(!b) return;
+  renderUpdate(await api('/api/law-ack',{name:b.dataset.ack})); toast('이 개정은 다시 알리지 않습니다. 기준표를 고쳐야 하면 GitHub의 rules.json을 수정하세요.');
+});
+$('#uCheck').onclick=async()=>{
+  const b=$('#uCheck'); b.disabled=true; b.textContent='확인 중…';
+  try{ renderUpdate(await api('/api/update-check',{})); toast('기준표·법령을 확인했습니다'); }catch(e){ toast('확인하지 못했습니다'); }
+  b.disabled=false; b.textContent='지금 확인';
+};
+
 /* ---------- 점검 현황 그래프 ---------- */
 const fmt=n=>Number(n||0).toLocaleString('ko-KR');
 function hbars(list,opt={}){
@@ -412,8 +500,8 @@ async function loadStats(){
   let st; try{ st=await api('/api/stats'); }catch(e){ return; }
   const k=st.kpi;
   const tiles=[['전체 의심 판매글',k.total,`위반 의심 ${fmt(st.sev.danger)} · 확인 필요 ${fmt(st.sev.warn)}`],
-    ['미검토',k.open,'아직 확인 표시 안 한 글'],['미검토 위반 의심',k.open_danger,'우선 확인 대상','hot'],
-    ['최근 7일 신규',k.new7,'최초 발견일 기준'],['제보함',k.reported,'검토에서 [제보함] 표시'],['검토 완료',k.done,'확인 완료·제보함·오탐']];
+    ['신규',k.open,'아직 처리 상태를 정하지 않은 글'],['신규 위반 의심',k.open_danger,'우선 확인 대상','hot'],
+    ['최근 7일 신규',k.new7,'최초 발견일 기준'],['처리 중',k.active,'검토중·차단요청·보류'],['차단 완료',k.blocked,'플랫폼 차단 확인'],['수사 의뢰',k.referred,'해경·지자체에 넘김']];
   $('#kpis').innerHTML=tiles.map(([t,v,sub,c])=>`<div class="kpi ${c||''}"><div class="k">${t}</div><div class="v">${fmt(v)}</div><div class="s">${sub}</div></div>`).join('')
     +(st.demo_only&&k.total?'':'');
   $('#chSites').innerHTML=hbars(st.sites,{click:true})||'<p class="muted">점검 대상 플랫폼이 없습니다.</p>';
@@ -504,7 +592,8 @@ function fillSettings(c){
   $$('.src').forEach(x=>x.checked=c.collect.sources.includes(x.value));
   $$('.exc').forEach(x=>x.checked=(c.collect.exclude||['nonfood','processed','imported','farmed']).includes(x.value));
   $('#sTitleSp').checked=c.collect.title_species!==false;
-  $('#sMax').value=c.collect.max_calls; $('#sRegion').value=c.collect.region||''; $('#sMin').value=c.report.min_severity;
+  const u=c.update||{}; $('#uRules').checked=u.auto_rules!==false; $('#uLaw').checked=u.law_check!==false; $('#uOc').value=u.law_oc||''; $('#uUrl').value=u.rules_url||'';
+  $('#sMax').value=c.collect.max_calls; $('#sPostDays').value=c.collect.post_season_days??30; $('#sRegion').value=c.collect.region||''; $('#sMin').value=c.report.min_severity;
   $('#sExtra').value=(c.collect.extra_queries||[]).join('\n'); $('#sAuto').checked=!!c.app.auto_run; $('#sTime').value=c.app.run_time||'08:47';
 }
 $('#testKey').onclick=async()=>{
@@ -531,12 +620,12 @@ $('#sForm').onsubmit=async e=>{
   const sources=$$('.src').filter(x=>x.checked).map(x=>x.value);
   if(!sources.length){ toast('수집 대상을 하나 이상 고르세요'); return; }
   const r=await api('/api/config',{naver:{provider:$('#sProv').value,client_id:$('#sId').value.trim(),client_secret:$('#sSec').value.trim()},
-    collect:{sources,title_species:$('#sTitleSp').checked,exclude:$$('.exc').filter(x=>x.checked).map(x=>x.value),max_calls:parseInt($('#sMax').value)||800,region:$('#sRegion').value,extra_queries:$('#sExtra').value.split('\n').map(s=>s.trim()).filter(Boolean)},
-    report:{min_severity:$('#sMin').value},app:{auto_run:$('#sAuto').checked,run_time:$('#sTime').value||'08:47'}});
-  fillSettings(r.config); toast('설정을 저장했습니다'); refresh(); loadStats();
+    collect:{sources,title_species:$('#sTitleSp').checked,exclude:$$('.exc').filter(x=>x.checked).map(x=>x.value),max_calls:parseInt($('#sMax').value)||800,post_season_days:Math.max(0,parseInt($('#sPostDays').value)||0),region:$('#sRegion').value,extra_queries:$('#sExtra').value.split('\n').map(s=>s.trim()).filter(Boolean)},
+    report:{min_severity:$('#sMin').value},update:{auto_rules:$('#uRules').checked,law_check:$('#uLaw').checked,law_oc:$('#uOc').value.trim(),rules_url:$('#uUrl').value.trim()},app:{auto_run:$('#sAuto').checked,run_time:$('#sTime').value||'08:47'}});
+  fillSettings(r.config); toast('설정을 저장했습니다'); refresh(); loadStats(); loadUpdate();
 };
 
-(async()=>{ await refresh(); fillSettings(state.config); loadPosts(); loadStats(); RULES=await api('/api/rules'); renderRules(); $('#cRun').click(); })();
+(async()=>{ await refresh(); fillSettings(state.config); loadPosts(); loadStats(); loadUpdate(); setTimeout(loadUpdate,8000); RULES=await api('/api/rules'); renderRules(); $('#cRun').click(); })();
 </script>
 </body>
 </html>

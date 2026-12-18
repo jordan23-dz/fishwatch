@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from analyzer import SEV, SEV_LABEL
+from collector import judge_basis
 from xlsx import write_xlsx
 
 CSS = """
@@ -40,7 +41,11 @@ def _card(x: dict) -> str:
         fs.append(f'<div class="f"><b>{html.escape(f["name"])}</b> <span class="pill s-{f["sev"]}">{SEV_LABEL[f["sev"]]}</span> '
                   f'<span class="law">{html.escape(f["law"])}</span><ul>{lis}</ul></div>')
     who = it.extra.get("cafename") or it.extra.get("bloggername") or ""
-    meta = " · ".join(filter(None, [who, f"작성일 {it.post_date}" if it.post_date else "작성일 미상(수집일 기준 판독)",
+    src = it.extra.get("date_src")
+    dl = (f"작성일 {it.post_date}" + (" (글에 적힌 날짜)" if src == "text" else "")) if it.post_date else "작성일 미상"
+    if src in ("first_seen", "today"):
+        dl += f" · 금어기는 {it.extra.get('judge_date')}({'처음 발견한 날' if src == 'first_seen' else '점검한 날'}) 기준"
+    meta = " · ".join(filter(None, [who, dl,
                                     f"검색어 “{it.query}”", f"최초 발견 {x['first_seen']}"]))
     return (f'<article class="card {r["sev"]}" data-sev="{r["sev"]}" data-site="{html.escape(it.site)}" data-new="{int(x["new"])}">'
             f'<div class="stripe"></div><div style="min-width:0"><div class="top"><span class="pill s-{r["sev"]}">{SEV_LABEL[r["sev"]]}</span>'
@@ -73,13 +78,13 @@ fs.onchange=fv.onchange=fn.onchange=f;</script></body></html>"""
     html_path.write_text(page, encoding="utf-8")
     (out_dir / "latest.html").write_text(page, encoding="utf-8")
 
-    headers = ["등급", "신규", "사이트", "제목", "링크", "작성일", "어종", "사유", "검색어", "최초 발견"]
+    headers = ["등급", "신규", "사이트", "제목", "링크", "작성일", "금어기 판정 기준일", "어종", "사유", "검색어", "최초 발견"]
     rows = []
     for x in sorted(all_rows, key=lambda x: (-SEV[x["result"]["sev"]], not x["new"], x["item"].site)):
         it, r = x["item"], x["result"]
         bad = [f for f in r["findings"] if SEV[f["sev"]] >= SEV["warn"]]
         rows.append([SEV_LABEL[r["sev"]], "Y" if x["new"] else "", it.site, it.title, it.link,
-                     str(it.post_date or ""), ", ".join(f["name"] for f in (bad or r["findings"])),
+                     str(it.post_date or ""), judge_basis(it.post_date, it.extra), ", ".join(f["name"] for f in (bad or r["findings"])),
                      " / ".join(i["txt"] for f in bad for i in f["items"] if i["sev"] in ("danger", "warn")),
                      it.query, x["first_seen"]])
 
@@ -106,7 +111,7 @@ fs.onchange=fv.onchange=fn.onchange=f;</script></body></html>"""
     try:
         write_xlsx(xlsx_path, [
             {"name": "점검 결과", "headers": headers, "rows": rows,
-             "widths": [10, 6, 12, 50, 40, 11, 14, 60, 22, 18], "link_col": 4, "sev_col": 0},
+             "widths": [10, 6, 12, 50, 40, 11, 26, 14, 60, 22, 18], "link_col": 4, "sev_col": 0},
             {"name": "요약", "headers": ["항목", "값"], "rows": summary, "widths": [22, 60]},
         ])
     except OSError:

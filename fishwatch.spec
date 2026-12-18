@@ -5,14 +5,14 @@
 import sys
 
 MAC = sys.platform == 'darwin'
-VERSION = '2.0.0'
+VERSION = '2.2.0'
 
 a = Analysis(
     ['app.py'],
     pathex=['.'],
     binaries=[],
     datas=[('rules.json', '.'), ('ui', 'ui'), ('sample_api', 'sample_api')],
-    hiddenimports=['analyzer', 'collector', 'pipeline', 'report', 'paths', 'xlsx', '_strptime', 'plistlib',
+    hiddenimports=['analyzer', 'collector', 'pipeline', 'report', 'paths', 'xlsx', 'updater', 'datashare', '_strptime', 'plistlib',
                    'encodings.idna', 'encodings.utf_8_sig', 'encodings.cp949'] + ([] if MAC else ['winreg']),
     excludes=['tkinter', 'unittest', 'pydoc', 'test'],
     # True: 파이썬 모듈을 실행할 때 개별 파일로 풀어 둔다.
