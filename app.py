@@ -260,8 +260,8 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": f"알 수 없는 처리 상태: {rv}"}, 400)
                 db.close()
                 return
-            db.execute("UPDATE posts SET review=?, review_at=? WHERE link=?",
-                       (rv, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), body.get("link")))
+            import reviewlog
+            reviewlog.set_review(db, str(body.get("link") or ""), rv)   # 바뀐 경우에만 이력을 남긴다
             db.commit(); db.close()
             self._json({"ok": True})
         elif u.path == "/api/testkey":
@@ -300,6 +300,8 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": True, "message": f"다운로드 폴더에 저장하고 엽니다: {d.name}  ({d.parent})", "path": str(d)})
         elif u.path == "/api/export-xlsx":
             self._json(export_list(body))
+        elif u.path == "/api/export-stats":
+            self._json(export_stats())
         elif u.path == "/api/os-schedule":
             self._json(os_schedule(bool(body.get("enable")), body.get("time") or "08:47"))
         elif u.path == "/api/analyze":
@@ -320,11 +322,13 @@ def dash_stats() -> dict:
     real = db.execute("SELECT COUNT(*) FROM posts WHERE COALESCE(demo,0)=0").fetchone()[0]
     base = "sev IN ('danger','warn')" + (" AND COALESCE(demo,0)=0" if real else "")
     one = lambda sql, *a: db.execute(f"SELECT COUNT(*) FROM posts WHERE {base} {sql}", a).fetchone()[0]
+    det = base + " AND COALESCE(review,'')<>'오탐'"   # 탐지 건수: 담당자가 오탐으로 처리한 글은 뺀다
     today = date.today()
     week = (today - timedelta(days=6)).isoformat()
-    kpi = {"total": one(""), "open": one("AND COALESCE(review,'')=''"),
+    kpi = {"total": one("AND COALESCE(review,'')<>'오탐'"), "false_pos": one("AND review='오탐'"),
+           "open": one("AND COALESCE(review,'')=''"),
            "open_danger": one("AND sev='danger' AND COALESCE(review,'')=''"),
-           "new7": one("AND substr(first_seen,1,10)>=?", week),
+           "new7": one("AND COALESCE(review,'')<>'오탐' AND substr(first_seen,1,10)>=?", week),
            "active": one("AND review IN ('검토중','차단요청','보류')"), "blocked": one("AND review='차단완료'"),
            "referred": one("AND review='수사의뢰'"), "done": one("AND review IN ('차단완료','오탐','확인완료')")}
     # 플랫폼: 점검 대상으로 켜 둔 곳은 0건이어도 모두 보여 준다
@@ -337,14 +341,14 @@ def dash_stats() -> dict:
         names.append("네이버 블로그")
     if "webkr" in src:
         names += [x["name"] for x in active_sites(ccfg)]
-    counts = dict(db.execute(f"SELECT site, COUNT(*) FROM posts WHERE {base} GROUP BY site").fetchall())
+    counts = dict(db.execute(f"SELECT site, COUNT(*) FROM posts WHERE {det} GROUP BY site").fetchall())
     for n in counts:
         if n and n not in names:
             names.append(n)
     sites = sorted(({"name": n, "n": counts.get(n, 0)} for n in names), key=lambda x: -x["n"])
     # 어종별: 위반 의심·확인 필요로 걸린 어종
     species: dict[str, int] = {}
-    for (f,) in db.execute(f"SELECT findings FROM posts WHERE {base}"):
+    for (f,) in db.execute(f"SELECT findings FROM posts WHERE {det}"):
         seen = set()
         for x in json.loads(f or "[]"):
             if x.get("sev") in ("danger", "warn") and x.get("name") and x["name"] not in seen:
@@ -356,13 +360,340 @@ def dash_stats() -> dict:
     species_l = sorted(({"name": k, "n": v} for k, v in species.items()), key=lambda x: (-x["n"], order.get(x["name"], 999)))
     # 최근 30일 일별 신규 (최초 발견일 기준)
     start = today - timedelta(days=29)
-    per = dict(db.execute(f"SELECT substr(first_seen,1,10) d, COUNT(*) FROM posts WHERE {base} AND d>=? GROUP BY d",
+    per = dict(db.execute(f"SELECT substr(first_seen,1,10) d, COUNT(*) FROM posts WHERE {det} AND d>=? GROUP BY d",
                           (start.isoformat(),)).fetchall())
     days = [{"d": (start + timedelta(days=i)).isoformat(), "n": per.get((start + timedelta(days=i)).isoformat(), 0)}
             for i in range(30)]
-    sev = dict(db.execute(f"SELECT sev, COUNT(*) FROM posts WHERE {base} GROUP BY sev").fetchall())
+    sev = dict(db.execute(f"SELECT sev, COUNT(*) FROM posts WHERE {det} GROUP BY sev").fetchall())
+    cross = cross_table(_stat_posts(db, det), 5)
     db.close()
-    return {"kpi": kpi, "sites": sites, "species": species_l, "days": days, "sev": sev, "demo_only": not real}
+    return {"kpi": kpi, "sites": sites, "species": species_l, "days": days, "sev": sev, "demo_only": not real,
+            "cross": cross}
+
+
+def _stat_posts(db, base: str) -> list[dict]:
+    """통계용: 의심 판매글마다 사이트·등급·처리 상태·최초 발견일·걸린 어종(위반 의심·확인 필요)."""
+    out = []
+    for link, site, sev, review, first, f, rat in db.execute(
+            f"SELECT link, site, sev, COALESCE(review,''), COALESCE(first_seen,''), findings, COALESCE(review_at,'') FROM posts WHERE {base}"):
+        sp = []
+        for x in json.loads(f or "[]"):
+            if x.get("sev") in ("danger", "warn") and x.get("name") and x["name"] not in sp:
+                sp.append(x["name"])
+        out.append({"link": link, "site": site or "(미상)", "sev": sev, "review": review, "first": first[:10], "species": sp,
+                    "rat": (rat or "")[:10]})
+    return out
+
+
+def cross_table(posts: list[dict], top: int | None = None, all_sites: list[str] | None = None,
+                all_species: list[str] | None = None) -> dict:
+    """플랫폼 × 어종 건수표. top 을 주면 플랫폼·어종 각각 건수 상위 top 개만.
+    all_sites·all_species 를 주면 0건인 플랫폼·어종도 모두 넣는다 (건수 많은 순, 같으면 주어진 순서)."""
+    cell: dict[tuple[str, str], int] = {}
+    st: dict[str, int] = {}
+    sp: dict[str, int] = {}
+    for p in posts:
+        for n in p["species"]:
+            cell[(p["site"], n)] = cell.get((p["site"], n), 0) + 1
+            st[p["site"]] = st.get(p["site"], 0) + 1
+            sp[n] = sp.get(n, 0) + 1
+    def order(cnt: dict, every: list[str] | None) -> list[str]:
+        names = list(dict.fromkeys(list(every or []) + sorted(cnt)))
+        pos = {n: i for i, n in enumerate(every or [])}
+        return sorted(names, key=lambda k: (-cnt.get(k, 0), pos.get(k, 10 ** 6), k))
+    sites = order(st, all_sites)[:top] if all_sites else sorted(st, key=lambda k: (-st[k], k))[:top]
+    species = order(sp, all_species)[:top] if all_species else sorted(sp, key=lambda k: (-sp[k], k))[:top]
+    return {"sites": sites, "species": species,
+            "cells": [[cell.get((a, n), 0) for a in sites] for n in species],
+            "site_tot": [st.get(a, 0) for a in sites], "sp_tot": [sp.get(n, 0) for n in species]}
+
+
+def _act_counter(evs: list[dict]):
+    """조치 건수: 그 기간에 그 처리 상태로 바꾼 판매글 수 (같은 글을 같은 달에 여러 번 바꿔도 1건)."""
+    by: dict[tuple[str, str], set] = {}
+    ever: dict[str, set] = {}
+    for e in evs:
+        if e["new"]:
+            by.setdefault((e["at"][:7], e["new"]), set()).add(e["link"])
+            ever.setdefault(e["new"], set()).add(e["link"])
+    return (lambda mon, st: len(by.get((mon, st), ()))), (lambda st: len(ever.get(st, ())))
+
+
+def _report_sheet(posts: list[dict], basis: str, now: datetime, evs: list[dict] | None = None, fp: int = 0) -> dict:
+    """보고 요약(1쪽): 핵심 지표 · 이번 달/지난 달 실적 · 플랫폼·어종 상위 5 · 최근 12개월 추이."""
+    S = lambda v, st: {"v": v, "s": st}
+    this_m = now.strftime("%Y-%m")
+    y, m = now.year, now.month
+    prev_m = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+    n_all = len(posts)
+    firsts = [p["first"] for p in posts if p["first"]]
+    period = f"{min(firsts).replace('-', '.')}. ~ {now.strftime('%Y.%m.%d')}." if firsts else "-"
+
+    def cnt(pred) -> int:
+        return sum(1 for p in posts if pred(p))
+    det = lambda mon: cnt(lambda p: p["first"][:7] == mon)
+    sev_m = lambda mon, sv: cnt(lambda p: p["first"][:7] == mon and p["sev"] == sv)
+    act, act_ever = _act_counter(evs or [])
+    blocked, referred = cnt(lambda p: p["review"] == "차단완료"), cnt(lambda p: p["review"] == "수사의뢰")
+    closed = cnt(lambda p: p["review"] in ("차단완료", "수사의뢰", "확인완료"))   # posts 에는 오탐이 없다
+    this_det, prev_det = det(this_m), det(prev_m)
+    rate = lambda a, b: (a - b) / b if b else None
+
+    rows, merges, heights, bars = [], [], {}, []
+
+    def add(row, h=None):
+        rows.append(row)
+        if h:
+            heights[len(rows)] = h
+        return len(rows)
+    r = add([S("온라인 불법 수산물 판매 모니터링 실적", "title")] + [None] * 5, 34)
+    merges.append(f"A{r}:F{r}")
+    r = add([S(f"집계 기간 {period}   ·   작성 {now.strftime('%Y.%m.%d. %H:%M')}   ·   {basis}", "sub")] + [None] * 5)
+    merges.append(f"A{r}:F{r}")
+    # 한 줄 요약: 이번 달 탐지·전월 대비, 가장 많은 플랫폼·어종
+    def most(key):
+        t: dict[str, int] = {}
+        for p in posts:
+            for k_ in key(p):
+                t[k_] = t.get(k_, 0) + 1
+        return max(t.items(), key=lambda kv: (kv[1], kv[0])) if t else None
+    d0 = rate(this_det, prev_det)
+    line1 = (f"▶ {m}월 탐지 {this_det:,}건" + (f"(전월 대비 {'+' if d0 >= 0 else ''}{d0 * 100:.1f}%)" if d0 is not None else "")
+             + f" · 누적 차단 완료 {blocked:,}건 · 수사 의뢰 {referred:,}건" + (f" (오탐 {fp:,}건 제외)" if fp else ""))
+    ms, msp = most(lambda p: [p["site"]]), most(lambda p: p["species"])
+    tops = ([f"최다 플랫폼 {ms[0]}({ms[1] / n_all * 100:.1f}%)"] if ms else []) + \
+           ([f"최다 어종 {msp[0]}({msp[1] / n_all * 100:.1f}%)"] if msp else [])
+    r = add([S(line1 + ("\n▶ " + " · ".join(tops) if tops else ""), "lead")] + [None] * 5, 38 if tops else 24)
+    merges.append(f"A{r}:F{r}")
+    add([])
+    add([S("1. 핵심 지표", "sec")], 24)
+    labels = ["누적 탐지", f"이번 달 탐지 ({m}월)", "위반 의심", "차단 완료", "수사 의뢰", "처리 완료율"]
+    add([S(x, "kpilab") for x in labels], 22)
+    add([S(n_all, "kpi"), S(this_det, "kpi"), S(cnt(lambda p: p["sev"] == "danger"), "kpi"), S(blocked, "kpi"),
+         S(referred, "kpi"), S(closed / n_all if n_all else 0, "kpipct")], 40)
+    d = rate(this_det, prev_det)
+    subs = [f"오탐 {fp:,}건 제외" if fp else "위반 의심·확인 필요 판매글", (f"전월 대비 {'+' if d >= 0 else ''}{d * 100:.1f}%" if d is not None else "전월 실적 없음"),
+            f"누적 탐지의 {cnt(lambda p: p['sev'] == 'danger') / n_all * 100:.1f}%" if n_all else "-",
+            "플랫폼 차단 확인", "해경·지자체 이첩", "차단·수사의뢰·확인완료 ÷ 탐지"]
+    add([S(x, "kpilab") for x in subs], 30)
+    add([])
+    add([S(f"2. 월간 실적 ({m}월 vs {int(prev_m[5:])}월)", "sec")], 24)
+    add([S(x, "th") for x in ["구분", f"이번 달 ({this_m.replace('-', '.')}.)", f"지난 달 ({prev_m.replace('-', '.')}.)", "증감", "증감률", "누계"]], 22)
+    lines = [("탐지 (판매글)", this_det, prev_det, n_all),
+             ("  위반 의심", sev_m(this_m, "danger"), sev_m(prev_m, "danger"), cnt(lambda p: p["sev"] == "danger")),
+             ("  확인 필요", sev_m(this_m, "warn"), sev_m(prev_m, "warn"), cnt(lambda p: p["sev"] == "warn"))]
+    for st in ("차단요청", "차단완료", "수사의뢰", "오탐"):
+        lines.append((f"조치: {st}", act(this_m, st), act(prev_m, st), act_ever(st)))
+    for i, (lab, a, b, tot) in enumerate(lines):
+        rt = rate(a, b)
+        st_t, st_i = ("tot", "totint") if i == 0 else ("td", "int")
+        add([S(lab, st_t), S(a, st_i), S(b, st_i), S(a - b, "dint"), S(rt, "dpct") if rt is not None else S("-", "center"), S(tot, st_i)])
+    add([])
+
+    def top5(title: str, key, label: str) -> None:
+        add([S(title, "sec")], 24)
+        add([S(x, "th") for x in ["순위", label, "탐지 건수", "비중", "위반 의심", "차단 완료"]], 22)
+        t: dict[str, list[int]] = {}
+        for p in posts:
+            for k_ in key(p):
+                v = t.setdefault(k_, [0, 0, 0])
+                v[0] += 1
+                v[1] += p["sev"] == "danger"
+                v[2] += p["review"] == "차단완료"
+        items = sorted(t.items(), key=lambda kv: (-kv[1][0], kv[0]))[:5]
+        first = len(rows) + 1
+        for i, (k_, (a, dg, bl)) in enumerate(items, start=1):
+            add([S(i, "center"), S(k_, "td"), S(a, "int"), S(a / n_all if n_all else 0, "pct"), S(dg, "int"), S(bl, "int")])
+        if not items:
+            add([S("-", "center"), S("탐지 없음", "td")])
+        else:
+            bars.append((f"C{first}:C{len(rows)}", "FF5DB0BF"))
+        add([])
+    top5("3. 플랫폼별 탐지 상위 5", lambda p: [p["site"]], "플랫폼")
+    top5("4. 어종별 탐지 상위 5", lambda p: p["species"], "어종")
+
+    add([S("5. 최근 12개월 추이", "sec")], 24)
+    add([S(x, "th") for x in ["월", "탐지", "위반 의심", "차단 완료", "수사 의뢰", "전년 동월 탐지"]], 22)
+    mons = []
+    yy, mm = y, m
+    for _ in range(12):
+        mons.append(f"{yy}-{mm:02d}")
+        yy, mm = (yy - 1, 12) if mm == 1 else (yy, mm - 1)
+    first = len(rows) + 1
+    for mon in reversed(mons):
+        last_y = f"{int(mon[:4]) - 1}{mon[4:]}"
+        add([S(mon.replace("-", "."), "center"), S(det(mon), "int"), S(sev_m(mon, "danger"), "int"),
+             S(act(mon, "차단완료"), "int"), S(act(mon, "수사의뢰"), "int"), S(det(last_y), "int")])
+    bars.append((f"B{first}:B{len(rows)}", "FF5DB0BF"))
+    add([])
+    for note in ["※ 탐지: 위반 의심·확인 필요 판매글을 처음 발견한 날 기준. 조치: 그 달에 해당 처리 상태로 바꾼 판매글 수(처리 이력 기준, 누계는 한 번이라도 그 상태가 된 글 수).",
+                 "※ 처리 이력 기능(v2.5.0) 이전에 처리한 글은 마지막으로 상태를 바꾼 날 한 번 바꾼 것으로 셉니다.",
+                 "※ 탐지·위반 의심·순위·추이는 담당자가 '오탐'으로 처리한 글을 뺀 숫자입니다. 오탐 처리 건수는 2번 표의 '조치: 오탐' 줄에 있습니다.",
+                 "※ 탐지·등급은 FishWatch 자동 판정 결과이며, 조치 건수는 담당자가 입력한 처리 상태 기준입니다. 사진·무게로 추정한 크기는 참고용입니다.",
+                 "※ 플랫폼·어종별 전체 통계와 월별·연도별 건수는 뒤쪽 시트에 있습니다."]:
+        r = add([S(note, "note")] + [None] * 5)
+        merges.append(f"A{r}:F{r}")
+    return {"name": "보고 요약", "layout": True, "one_page": True, "rows": rows, "merges": merges, "heights": heights, "bars": bars,
+            "widths": [22, 17, 17, 15, 15, 17]}
+
+
+def _period_sheet(posts: list[dict], name: str, cut: int, unit: str,
+                  all_sites: list[str] | None = None, all_species: list[str] | None = None) -> dict:
+    """플랫폼마다 [판매글 수] 줄과 기준표의 모든 어종 줄(0건 포함)을 두고, 기간(월 YYYY-MM 또는 연도 YYYY)별 탐지 건수를 펼친 표.
+    탐지가 한 건도 없는 플랫폼은 [판매글 수] 한 줄만 둔다. 기간은 가장 이른 때부터 가장 최근까지 빠짐없이 열로 둔다."""
+    keys = sorted({p["first"][:cut] for p in posts if len(p["first"]) >= cut})
+    if keys:
+        if cut == 7:   # 빠진 달 채우기
+            y, m = map(int, keys[0].split("-"))
+            ly, lm = map(int, keys[-1].split("-"))
+            keys = []
+            while (y, m) <= (ly, lm):
+                keys.append(f"{y:04d}-{m:02d}")
+                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        else:
+            keys = [str(y) for y in range(int(keys[0]), int(keys[-1]) + 1)]
+    idx = {k_: i for i, k_ in enumerate(keys)}
+    site_cnt: dict[str, list[int]] = {}
+    sp_cnt: dict[tuple[str, str], list[int]] = {}
+    for p in posts:
+        i = idx.get(p["first"][:cut])
+        if i is None:
+            continue
+        site_cnt.setdefault(p["site"], [0] * len(keys))[i] += 1
+        for n in p["species"]:
+            sp_cnt.setdefault((p["site"], n), [0] * len(keys))[i] += 1
+    rows = []
+    zero = [0] * len(keys)
+    spos = {n: i for i, n in enumerate(all_sites or [])}
+    sites = sorted(set(site_cnt) | set(all_sites or []), key=lambda a: (-sum(site_cnt.get(a, zero)), spos.get(a, 10 ** 6), a))
+    ppos = {n: i for i, n in enumerate(all_species or [])}
+    for st in sites:
+        sc = site_cnt.get(st, zero)
+        rows.append([st, "[판매글 수]"] + sc + [sum(sc)])
+        if not sum(sc):
+            continue   # 탐지 없는 플랫폼은 어종 줄을 생략 (모두 0)
+        names = set(all_species or []) | {n for (a, n) in sp_cnt if a == st}
+        for n in sorted(names, key=lambda n: (-sum(sp_cnt.get((st, n), zero)), ppos.get(n, 10 ** 6), n)):
+            v = sp_cnt.get((st, n), zero)
+            rows.append([st, n] + v + [sum(v)])
+    tot = [sum(site_cnt[a][i] for a in site_cnt) for i in range(len(keys))]
+    rows.append(["전체", "[판매글 수]"] + tot + [sum(tot)])
+    return {"name": name, "headers": ["플랫폼", "어종"] + keys + ["합계"], "rows": rows,
+            "widths": [16, 14] + [9 if cut == 7 else 8] * len(keys) + [9],
+            "bold_rows": [i for i, r in enumerate(rows) if r[1] == "[판매글 수]"]}
+
+
+def export_stats() -> dict:
+    """전체 통계표(요약·플랫폼별·어종별·플랫폼×어종·처리 상태·일별·월별)를 엑셀로 만들어 다운로드 폴더에 저장한다."""
+    from xlsx import write_xlsx
+    st = dash_stats()
+    db = open_db(load_config())
+    real = not st["demo_only"]
+    base = "sev IN ('danger','warn')" + (" AND COALESCE(demo,0)=0" if real else "")
+    posts_all = _stat_posts(db, base)
+    posts = [p for p in posts_all if p["review"] != "오탐"]   # 탐지 통계는 오탐 제외
+    fp = len(posts_all) - len(posts)
+    import reviewlog
+    evs = reviewlog.events(db, base)
+    titles = {lk: (st_, t) for lk, st_, t in db.execute(f"SELECT link, site, COALESCE(title,'') FROM posts WHERE {base}")}
+    db.close()
+    k, now = st["kpi"], datetime.now()
+    all_sp = list(dict.fromkeys(r["n"] for r in RULES))   # 기준표의 모든 어종 (0건 포함)
+    all_st = [x["name"] for x in st["sites"]]            # 점검 대상 모든 플랫폼 (0건 포함)
+    basis = "실제 점검 결과" if real else "예시 데이터 (아직 실제 점검 결과 없음)"
+    summary = [["작성 시각", now.strftime("%Y-%m-%d %H:%M")], ["집계 대상", basis],
+               ["집계 범위", "위반 의심·확인 필요 판매글 (참고 등급 제외). 탐지 건수는 담당자가 '오탐'으로 처리한 글 제외"],
+               ["탐지 (오탐 제외)", k["total"]], ["오탐 처리 (탐지에서 제외)", fp], ["위반 의심", st["sev"].get("danger", 0)], ["확인 필요", st["sev"].get("warn", 0)],
+               ["신규 (처리 상태 미지정)", k["open"]], ["신규 위반 의심", k["open_danger"]], ["최근 7일 신규", k["new7"]],
+               ["처리 중 (검토중·차단요청·보류)", k["active"]], ["차단 완료", k["blocked"]], ["수사 의뢰", k["referred"]],
+               ["처리 끝 (차단완료·오탐·확인완료)", k["done"]],
+               ["월별·연도별 기준", "최초 발견일(탐지일) 기준. '플랫폼·어종 월별/연도별' 시트는 플랫폼마다 판매글 수 줄과 기준표의 모든 어종 줄을 보여 줍니다(탐지 없는 플랫폼은 판매글 수 줄만)"],
+               ["대상 어종", f"기준표(수산자원관리법 시행령 별표1·2) {len(all_sp)}종 전부. 0건은 '-'로 표시"],
+               ["대상 플랫폼", f"점검 대상 {len(all_st)}곳 전부"],
+               ["처리 상태별 시트", "통계표를 받은 시각의 현재 상태 (누적 스냅숏)"],
+               ["월별 조치 실적·처리 이력", "처리 상태를 바꿀 때마다 남긴 이력 기준. 이력 기능(v2.5.0) 이전에 처리한 글은 마지막 변경 시각에 한 번 바꾼 것으로 셈"]]
+    keep = [x for x in STATUSES if x != "오탐"]
+    stats_cols = ["탐지 (오탐 제외)", "위반 의심", "확인 필요", "신규"] + keep + ["오탐 (탐지 제외)"]
+
+    def tally(key_of) -> dict:
+        t: dict[str, list[int]] = {}
+        for p in posts_all:
+            for key in key_of(p):
+                r = t.setdefault(key, [0] * len(stats_cols))
+                if p["review"] == "오탐":
+                    r[-1] += 1
+                    continue
+                r[0] += 1
+                r[1] += p["sev"] == "danger"
+                r[2] += p["sev"] == "warn"
+                r[3] += not p["review"]
+                if p["review"] in keep:
+                    r[4 + keep.index(p["review"])] += 1
+        return t
+    by_site = tally(lambda p: [p["site"]])
+    site_rows = [[s_["name"]] + by_site.get(s_["name"], [0] * len(stats_cols)) for s_ in st["sites"]]
+    by_sp = tally(lambda p: p["species"])
+    ppos = {n: i for i, n in enumerate(all_sp)}
+    sp_rows = [[n] + by_sp.get(n, [0] * len(stats_cols))
+               for n in sorted(set(all_sp) | set(by_sp), key=lambda n: (-by_sp.get(n, [0])[0], ppos.get(n, 10 ** 6), n))]
+    cx = cross_table(posts, None, all_st, all_sp)
+    cross_rows = [[n] + row + [tot] for n, row, tot in zip(cx["species"], cx["cells"], cx["sp_tot"])]
+    cross_rows.append(["합계"] + cx["site_tot"] + [sum(cx["site_tot"])])
+    # 월별 조치 실적 (처리 이력 기준)
+    act, _ = _act_counter(evs)
+    amons = sorted({e["at"][:7] for e in evs if e["new"] and len(e["at"]) >= 7} | {now.strftime("%Y-%m")})
+    if amons:
+        y0, m0 = map(int, amons[0].split("-"))
+        ms_ = []
+        while (y0, m0) <= (now.year, now.month):
+            ms_.append(f"{y0:04d}-{m0:02d}")
+            y0, m0 = (y0 + 1, 1) if m0 == 12 else (y0, m0 + 1)
+        amons = ms_
+    act_rows = [[mon] + [act(mon, st_) for st_ in STATUSES] for mon in reversed(amons)]
+    act_rows.append(["합계"] + [sum(r[i + 1] for r in act_rows) for i in range(len(STATUSES))])
+    hist_rows = [[e["at"], *titles.get(e["link"], ("", "")), e["link"], e["old"] or "신규", e["new"] or "신규", e["src"]]
+                 for e in reversed(evs)]
+    status_rows = [["신규 (미지정)", sum(1 for p in posts_all if not p["review"])]] + \
+                  [[s_, sum(1 for p in posts_all if p["review"] == s_)] for s_ in STATUSES]
+    day: dict[str, int] = {}
+    for p in posts:
+        if p["first"]:
+            day[p["first"]] = day.get(p["first"], 0) + 1
+    day_rows = [[d, n] for d, n in sorted(day.items(), reverse=True)]
+    mon: dict[str, int] = {}
+    for d, n in day.items():
+        mon[d[:7]] = mon.get(d[:7], 0) + n
+    mon_rows = [[m, n] for m, n in sorted(mon.items(), reverse=True)]
+    period_sheets = [_period_sheet(posts, "플랫폼·어종 월별", 7, "월", all_st, all_sp),
+                     _period_sheet(posts, "플랫폼·어종 연도별", 4, "연도", all_st, all_sp)]
+    sheets = [
+        _report_sheet(posts, basis, now, evs, fp),
+        {"name": "전체 현황", "headers": ["항목", "값"], "rows": summary, "widths": [34, 40]},
+        {"name": "플랫폼별", "headers": ["플랫폼"] + stats_cols, "rows": site_rows, "widths": [16] + [11] * len(stats_cols)},
+        {"name": "어종별", "headers": ["어종"] + stats_cols, "rows": sp_rows, "widths": [14] + [11] * len(stats_cols)},
+        {"name": "플랫폼x어종", "headers": ["어종X플랫폼"] + cx["sites"] + ["합계"], "rows": cross_rows,
+         "widths": [14] + [12] * (len(cx["sites"]) + 1), "bold_rows": [len(cross_rows) - 1]},
+        {"name": "처리 상태별", "headers": ["처리 상태", f"건수 ({now.strftime('%Y.%m.%d. %H:%M')} 현재)"], "rows": status_rows,
+         "widths": [18, 24]},
+        {"name": "월별 조치 실적", "headers": ["월"] + list(STATUSES), "rows": act_rows, "widths": [10] + [10] * len(STATUSES),
+         "bold_rows": [len(act_rows) - 1]},
+        {"name": "일별 신규", "headers": ["최초 발견일", "신규 의심 판매글"], "rows": day_rows, "widths": [14, 16]},
+        {"name": "월별 신규", "headers": ["월", "신규 의심 판매글"], "rows": mon_rows, "widths": [10, 16]},
+    ] + period_sheets + [
+        {"name": "처리 이력", "headers": ["바꾼 시각", "플랫폼", "제목", "링크", "이전 상태", "바꾼 상태", "기록"], "rows": hist_rows,
+         "widths": [18, 13, 44, 36, 10, 10, 14], "link_col": 3},
+    ]
+    for sh in sheets:
+        sh.setdefault("fit", True)
+    out = DATA / "reports" / f"FishWatch-통계표-{now.strftime('%Y%m%d-%H%M%S')}.xlsx"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_xlsx(out, sheets)
+    try:
+        out = save_copy(out)
+    except OSError as e:
+        return {"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"}
+    open_folder(out)
+    return {"ok": True, "message": f"통계표를 다운로드 폴더에 저장하고 엽니다: {out.name}  ({out.parent})", "path": str(out)}
 
 
 def export_data_file(exporter: str = "") -> dict:

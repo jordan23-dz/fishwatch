@@ -159,6 +159,8 @@ def open_db(cfg: dict) -> sqlite3.Connection:
         db.execute("ALTER TABLE posts ADD COLUMN review_at TEXT")
     import measure
     measure.ensure_table(db)   # 사진으로 길이 재기 기록
+    import reviewlog
+    reviewlog.ensure_table(db)   # 처리 상태 변경 이력
     db.execute("""CREATE TABLE IF NOT EXISTS runs(
         id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, mock INTEGER,
         calls INTEGER, candidates INTEGER, danger INTEGER, warn INTEGER, new INTEGER, report TEXT, error TEXT)""")

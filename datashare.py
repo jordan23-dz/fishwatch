@@ -37,7 +37,9 @@ def export_data(db: sqlite3.Connection, exporter: str = "") -> dict:
     import measure
     links = {p["link"] for p in posts}
     measures = measure.export_all(db, links)   # 사진으로 잰 기록(사진 포함)
-    return {"format": FORMAT, "version": 2, "measures": measures, "measure_count": len(measures), "app": f"FishWatch {VERSION} (PC)", "exporter": exporter,
+    import reviewlog
+    rlog = reviewlog.export_items(db, links)   # 처리 상태 변경 이력
+    return {"format": FORMAT, "version": 2, "measures": measures, "measure_count": len(measures), "review_log": rlog, "app": f"FishWatch {VERSION} (PC)", "exporter": exporter,
             "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "count": len(posts), "posts": posts}
 
 
@@ -49,6 +51,8 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
     if not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("posts"), list):
         raise ValueError("FishWatch 처리 기록 파일이 아닙니다.")
     added = status_changed = content_updated = same = skipped = 0
+    import reviewlog
+    l_added, l_links = reviewlog.import_items(db, data.get("review_log"))   # 처리 이력(같은 것은 건너뜀)
     for p in data["posts"]:
         if not isinstance(p, dict) or not str(p.get("link", "")).startswith(("http://", "https://")):
             skipped += 1
@@ -74,6 +78,8 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
         rat = _s(rec.get("review_at"))
         if review != lrev and (rat > lat or (review and not lrev and not lat)):
             db.execute("UPDATE posts SET review=?, review_at=? WHERE link=?", (review, rat or None, rec["link"]))
+            if rec["link"] not in l_links:   # 이력이 없는 파일(이전 버전·안드로이드)이면 바뀐 사실만 남긴다
+                reviewlog.log(db, rec["link"], lrev, review, rat or None, "가져오기")
             status_changed += 1
             changed = True
         # 판정·내용: 더 최근에 확인한 쪽
@@ -94,6 +100,8 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
     parts = [f"새 판매글 {added}건 추가", f"처리 상태 {status_changed}건 갱신"]
     if m_added:
         parts.append(f"사진 측정 기록 {m_added}건 추가")
+    if l_added:
+        parts.append(f"처리 이력 {l_added}건 추가")
     if content_updated:
         parts.append(f"판정 {content_updated}건 최신으로 갱신")
     if skipped:

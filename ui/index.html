@@ -78,6 +78,18 @@ table.runs th{color:var(--muted);font-weight:600;font-size:12px}
 .hb .fl{height:100%;background:var(--accent);border-radius:0 4px 4px 0;min-width:0}
 .hb .n{text-align:right;font-family:var(--f-mono);font-variant-numeric:tabular-nums}
 .hb.zero .nm,.hb.zero .n{color:var(--muted)}
+/* 플랫폼 × 어종 건수표 (상위 5) */
+.statbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.statbar h2{margin:0;font-size:16px}
+.xt{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+.xt h3{margin:0 0 4px}
+.xt .note{color:var(--muted);font-size:12px;margin:0 0 10px}
+.xgrid{display:grid;gap:3px;font-size:12.5px;align-items:stretch}
+.xgrid .ch{color:var(--muted);text-align:center;font-size:11.5px;line-height:1.25;align-self:end;word-break:keep-all;overflow-wrap:anywhere;padding-bottom:2px}
+.xgrid .rh{align-self:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:4px}
+.xgrid .c{min-height:34px;border-radius:4px;display:grid;place-items:center;font-family:var(--f-mono);font-variant-numeric:tabular-nums;background:var(--sunk);color:var(--ink);cursor:default}
+.xgrid .c.z{color:var(--muted)}
+.xgrid .c:hover{outline:2px solid var(--ink);outline-offset:-2px}
 button.hb{width:100%;font:inherit;font-size:13px;line-height:1.6;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
 button.hb:hover{background:var(--sunk)}
 .cols{display:flex;align-items:flex-end;gap:2px;height:220px;border-bottom:1px solid var(--line);padding-top:6px}
@@ -212,11 +224,13 @@ dialog.mdlg::backdrop{background:rgba(10,20,18,.55)}
     </div>
   </div>
   <div id="dashStats">
+    <div class="statbar"><h2>점검 통계</h2><button class="btn sm" type="button" id="statXlsx" title="요약·플랫폼별·어종별·플랫폼×어종·처리 상태별·일별·월별 통계를 엑셀 파일 하나로 받습니다">통계표 엑셀 받기</button></div>
     <div class="kpis" id="kpis"></div>
     <div class="charts">
       <div class="panel"><h3>플랫폼별 의심 판매글</h3><div id="chSites"></div></div>
       <div class="panel"><h3>어종별 의심 판매글</h3><div id="chSpecies"></div></div>
-      <div class="panel"><h3>최근 30일 신규 (일별)</h3><div id="chDays"></div></div>
+      <div class="panel"><h3>최근 30일 신규 (일별)</h3><div id="chDays"></div>
+        <div class="xt"><h3>플랫폼 × 어종 (상위 5)</h3><p class="note">위반 의심·확인 필요 판매글 건수(오탐 제외) · 색이 진할수록 많음</p><div id="chCross"></div></div></div>
     </div>
   </div>
   <div class="filters">
@@ -572,7 +586,7 @@ let showZeroSp=false; try{ showZeroSp=localStorage.getItem('fwZeroSp')==='1'; }c
 async function loadStats(){
   let st; try{ st=await api('/api/stats'); }catch(e){ return; }
   const k=st.kpi;
-  const tiles=[['전체 의심 판매글',k.total,`위반 의심 ${fmt(st.sev.danger)} · 확인 필요 ${fmt(st.sev.warn)}`],
+  const tiles=[['탐지 (오탐 제외)',k.total,`위반 의심 ${fmt(st.sev.danger)} · 확인 필요 ${fmt(st.sev.warn)}${k.false_pos?` · 오탐 ${fmt(k.false_pos)}건 제외`:''}`],
     ['신규',k.open,'아직 처리 상태를 정하지 않은 글'],['신규 위반 의심',k.open_danger,'우선 확인 대상','hot'],
     ['최근 7일 신규',k.new7,'최초 발견일 기준'],['처리 중',k.active,'검토중·차단요청·보류'],['차단 완료',k.blocked,'플랫폼 차단 확인'],['수사 의뢰',k.referred,'해경·지자체에 넘김']];
   $('#kpis').innerHTML=tiles.map(([t,v,sub,c])=>`<div class="kpi ${c||''}"><div class="k">${t}</div><div class="v">${fmt(v)}</div><div class="s">${sub}</div></div>`).join('')
@@ -589,7 +603,28 @@ async function loadStats(){
   $('#chDays').innerHTML=`<div class="cols">${st.days.map(d=>`<i class="${d.n?'':'z'}" style="height:${d.n?Math.max(2,d.n/mx*100):0}%" data-tip="${d.d.slice(5).replace('-','/')} · 신규 ${fmt(d.n)}건"></i>`).join('')}</div>
     <div class="colx"><span>${st.days[0].d.slice(5)}</span><span>최대 ${fmt(max)}건/일 · 30일 합계 ${fmt(sum)}건</span><span>${st.days[29].d.slice(5)}</span></div>`
     +(st.demo_only&&k.total?'<p class="muted" style="margin:6px 0 0">지금은 예시 데이터만 있습니다. 실제 점검을 하면 실제 결과로 바뀝니다.</p>':'');
+  $('#chCross').innerHTML=crossHTML(st.cross);
 }
+/* 플랫폼(가로) × 어종(세로) 상위 5 건수표: 한 가지 색의 진하기로 건수를 나타내고 칸마다 숫자를 적는다 */
+function crossHTML(cx){
+  if(!cx||!cx.sites.length||!cx.species.length) return '<p class="muted">아직 어종이 걸린 판매글이 없습니다.</p>';
+  const max=Math.max(1,...cx.cells.flat());
+  let h=`<div class="xgrid" style="grid-template-columns:minmax(52px,76px) repeat(${cx.sites.length},minmax(0,1fr))"><span></span>`
+    +cx.sites.map((st,i)=>`<span class="ch" data-tip="${esc(st)} · 합계 ${fmt(cx.site_tot[i])}건">${esc(st)}</span>`).join('');
+  cx.species.forEach((sp,r)=>{
+    h+=`<span class="rh" data-tip="${esc(sp)} · 합계 ${fmt(cx.sp_tot[r])}건">${esc(sp)}</span>`;
+    cx.cells[r].forEach((n,c)=>{
+      const t=n/max, bg=n?`background:color-mix(in srgb, var(--accent) ${Math.round(14+76*t)}%, var(--surface));${t>0.55?'color:var(--accent-ink);':''}`:'';
+      h+=`<span class="c ${n?'':'z'}" style="${bg}" data-tip="${esc(cx.sites[c])} · ${esc(sp)} ${fmt(n)}건">${fmt(n)}</span>`;
+    });
+  });
+  return h+'</div>';
+}
+$('#statXlsx').onclick=async()=>{
+  const b=$('#statXlsx'); b.disabled=true; b.textContent='만드는 중…';
+  try{ const r=await api('/api/export-stats',{}); toast(r.message); }catch(e){ toast('통계표를 만들지 못했습니다: '+e.message); }
+  b.disabled=false; b.textContent='통계표 엑셀 받기';
+};
 $('#chSites').addEventListener('click',e=>{
   const b=e.target.closest('button[data-site]'); if(!b) return;
   const name=b.dataset.site, sel=$('#fSite');
