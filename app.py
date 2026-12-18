@@ -169,8 +169,11 @@ class H(BaseHTTPRequestHandler):
             cols = [c[0] for c in db.execute("SELECT * FROM posts LIMIT 0").description]
             rows = [dict(zip(cols, r)) for r in db.execute(sql, args)]
             sites = [r[0] for r in db.execute("SELECT DISTINCT site FROM posts ORDER BY site")]
+            import measure
+            msum = measure.summaries(db, [r["link"] for r in rows])
             db.close()
             for r in rows:
+                r["measure"] = msum.get(r["link"])
                 r["findings"] = json.loads(r["findings"] or "[]")
                 r["extra"] = json.loads(r["extra"] or "{}")
             self._json({"posts": rows, "sites": sites, "total": total, "offset": offset})
@@ -181,6 +184,14 @@ class H(BaseHTTPRequestHandler):
             self._json(dash_stats())
         elif u.path == "/api/rules":
             self._json(RULES)
+        elif u.path == "/api/measures":
+            import measure
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            db = open_db(load_config())
+            try:
+                self._json({"measures": measure.list_for(db, q.get("link", ""))})
+            finally:
+                db.close()
         else:
             self._json({"error": "not found"}, 404)
 
@@ -224,6 +235,24 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/law-ack":
             import updater
             self._json(updater.acknowledge(body.get("name", "")))
+        elif u.path == "/api/measure":
+            import measure
+            db = open_db(load_config())
+            try:
+                self._json({"ok": True, "measure": measure.save(db, body)})
+            except ValueError as e:
+                self._json({"ok": False, "message": str(e)})
+            finally:
+                db.close()
+        elif u.path == "/api/measure-delete":
+            import measure
+            db = open_db(load_config())
+            try:
+                self._json({"ok": measure.delete(db, str(body.get("uid", "")))})
+            finally:
+                db.close()
+        elif u.path == "/api/measure-image":
+            self._json(save_measure_image(body))
         elif u.path == "/api/review":
             db = open_db(load_config())
             rv = body.get("review", "") or ""
@@ -397,6 +426,8 @@ def export_list(q: dict) -> dict:
     db = open_db(load_config())
     cols = [c[0] for c in db.execute("SELECT * FROM posts LIMIT 0").description]
     posts = [dict(zip(cols, r)) for r in db.execute(sql, args)]
+    import measure
+    msum = measure.summaries(db, [p["link"] for p in posts])
     db.close()
     rows = []
     for p in posts:
@@ -407,18 +438,42 @@ def export_list(q: dict) -> dict:
                      judge_basis(p.get("post_date"), ex),
                      ", ".join(x["name"] for x in bad),
                      " / ".join(i["txt"] for x in bad for i in x["items"] if i["sev"] in ("danger", "warn")),
-                     p.get("query") or "", p.get("first_seen") or "", p.get("last_seen") or ""])
+                     p.get("query") or "", p.get("first_seen") or "", p.get("last_seen") or "",
+                     (msum[p["link"]]["text"] + (f" (측정 {msum[p['link']]['count']}회)" if msum[p["link"]]["count"] > 1 else "")) if p["link"] in msum else ""])
     out = DATA / "reports" / f"FishWatch-목록-{datetime.now().strftime('%Y%m%d-%H%M%S')}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     write_xlsx(out, [{"name": "판매글 목록", "rows": rows, "link_col": 4, "sev_col": 0,
-                      "headers": ["등급", "처리 상태", "사이트", "제목", "링크", "작성일", "금어기 판정 기준일", "어종", "사유", "검색어", "최초 발견", "마지막 확인"],
-                      "widths": [10, 9, 12, 50, 40, 11, 26, 14, 60, 22, 18, 18]}])
+                      "headers": ["등급", "처리 상태", "사이트", "제목", "링크", "작성일", "금어기 판정 기준일", "어종", "사유", "검색어", "최초 발견", "마지막 확인", "사진 측정"],
+                      "widths": [10, 9, 12, 50, 40, 11, 26, 14, 60, 22, 18, 18, 48]}])
     try:
         out = save_copy(out)   # 사용자가 찾기 쉬운 '다운로드' 폴더에 둔다 (앱 보고서 폴더에도 한 부 남음)
     except OSError as e:
         return {"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"}
     open_folder(out)
     return {"ok": True, "message": f"{len(rows)}건을 다운로드 폴더에 저장하고 엽니다: {out.name}  ({out.parent})", "path": str(out)}
+
+
+def save_measure_image(body: dict) -> dict:
+    """측정 표시를 그린 사진(JPEG)을 다운로드 폴더에 저장한다 (차단 요청·보고 자료용)."""
+    import base64
+    import re as _re
+    img = body.get("image") or ""
+    if not isinstance(img, str) or not img.startswith("data:image/jpeg;base64,") or len(img) > 12 * 1024 * 1024:
+        return {"ok": False, "message": "사진 형식이 올바르지 않습니다."}
+    try:
+        data = base64.b64decode(img.split(",", 1)[1], validate=True)
+    except ValueError:
+        return {"ok": False, "message": "사진 데이터가 손상되었습니다."}
+    name = _re.sub(r'[\\/:*?"<>|\s]+', "_", str(body.get("name") or "측정"))[:40]
+    out = DATA / "reports" / f"FishWatch-사진측정-{name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    try:
+        out = save_copy(out)
+    except OSError as e:
+        return {"ok": False, "message": f"다운로드 폴더에 저장하지 못했습니다: {e}"}
+    reveal(out)
+    return {"ok": True, "message": f"표시한 사진을 다운로드 폴더에 저장했습니다: {out.name}", "path": str(out)}
 
 
 def self_command(*args: str) -> list[str]:

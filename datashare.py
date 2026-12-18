@@ -1,6 +1,6 @@
 """처리 기록 내보내기·가져오기 (기관 안에서 다른 직원에게 넘겨줄 때).
 
-파일(.fwdata)은 UTF-8 JSON 이고 판매글·판정·처리 상태만 담는다. API 키·설정은 넣지 않는다.
+파일(.fwdata)은 UTF-8 JSON 이고 판매글·판정·처리 상태와 사진으로 잰 기록(사진 포함)만 담는다. API 키·설정은 넣지 않는다.
 PC 앱과 안드로이드 앱이 같은 형식을 쓴다.
 
 가져올 때 같은 글(링크)이 이미 있으면:
@@ -34,7 +34,10 @@ def export_data(db: sqlite3.Connection, exporter: str = "") -> dict:
             except ValueError:
                 out[k] = [] if k == "findings" else {}
         posts.append(out)
-    return {"format": FORMAT, "version": 1, "app": f"FishWatch {VERSION} (PC)", "exporter": exporter,
+    import measure
+    links = {p["link"] for p in posts}
+    measures = measure.export_all(db, links)   # 사진으로 잰 기록(사진 포함)
+    return {"format": FORMAT, "version": 2, "measures": measures, "measure_count": len(measures), "app": f"FishWatch {VERSION} (PC)", "exporter": exporter,
             "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "count": len(posts), "posts": posts}
 
 
@@ -85,13 +88,17 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
             db.execute("UPDATE posts SET first_seen=? WHERE link=?", (rec["first_seen"], rec["link"]))
         if not changed:
             same += 1
+    import measure
+    m_added, _ = measure.import_all(db, data.get("measures"))
     db.commit()
     parts = [f"새 판매글 {added}건 추가", f"처리 상태 {status_changed}건 갱신"]
+    if m_added:
+        parts.append(f"사진 측정 기록 {m_added}건 추가")
     if content_updated:
         parts.append(f"판정 {content_updated}건 최신으로 갱신")
     if skipped:
         parts.append(f"형식이 맞지 않는 {skipped}건 건너뜀")
     who = data.get("exporter") or data.get("app") or ""
     return {"ok": True, "added": added, "status_changed": status_changed, "content_updated": content_updated,
-            "same": same, "skipped": skipped,
+            "same": same, "skipped": skipped, "measures_added": m_added,
             "message": f"{who + '의 ' if who else ''}처리 기록({data.get('exported_at', '')})을 가져왔습니다: " + " · ".join(parts)}

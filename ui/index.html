@@ -136,6 +136,41 @@ legend{font-size:12px;color:var(--muted);font-weight:600;padding:0 4px}
 ol.steps{margin:0;padding-left:20px;font-size:14px}ol.steps li{margin:6px 0}
 code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1px 5px;border-radius:4px}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 14px;border-radius:8px;font-size:13px}
+
+/* 사진으로 길이 재기 */
+dialog.mdlg{width:min(1180px,96vw);max-height:94vh;border:1px solid var(--line);border-radius:12px;padding:0;background:var(--surface);color:var(--ink)}
+dialog.mdlg::backdrop{background:rgba(10,20,18,.55)}
+.mhead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.mhead h2{margin:0;font-size:16px}.mhead .t{flex:1;min-width:0;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mbody{display:grid;grid-template-columns:minmax(0,1fr) 330px;grid-template-rows:minmax(0,1fr);gap:0;height:calc(94vh - 58px)}
+@media (max-width:860px){.mbody{grid-template-columns:1fr;grid-template-rows:auto;height:auto;max-height:calc(94vh - 58px);overflow:auto}}
+.mstage{position:relative;background:var(--sunk);min-height:420px;min-width:0;display:grid;place-items:center;overflow:auto}
+.mstage canvas#mCv{display:block;max-width:100%;touch-action:none;cursor:crosshair}
+.mdrop{margin:24px;padding:40px 24px;border:2px dashed var(--line);border-radius:12px;text-align:center;color:var(--muted);font-size:14px}
+.mdrop b{color:var(--ink);font-size:15px}
+.mstage.over .mdrop{border-color:var(--accent);color:var(--accent)}
+#mLoupe{position:absolute;width:150px;height:150px;border-radius:50%;border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,.45);pointer-events:none;background:#000}
+.mside{border-left:1px solid var(--line);padding:14px;overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px;font-size:13.5px}
+@media (max-width:860px){.mside{border-left:0;border-top:1px solid var(--line)}}
+.mstep{border:1px solid var(--line);border-radius:8px;padding:10px}
+.mstep.on{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.mstep h4{margin:0 0 6px;font-size:13.5px;display:flex;gap:6px;align-items:center}
+.mstep h4 i{font-style:normal;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--sunk);font-size:12px}
+.mstep.on h4 i{background:var(--accent);color:var(--accent-ink)}
+.mstep .row{margin-top:6px}
+.mstep select,.mstep input[type=number]{width:100%}
+.mhint{color:var(--muted);font-size:12.5px;margin:4px 0 0}
+.mres{border-radius:8px;padding:12px;background:var(--sunk)}
+.mres .v{font-family:var(--f-mono);font-size:28px;font-weight:600;line-height:1.2}
+.mres.danger{background:var(--danger-bg)}.mres.danger .vd{color:var(--danger)}
+.mres.warn{background:var(--warn-bg)}.mres.warn .vd{color:var(--warn)}
+.mres.ok{background:var(--ok-bg)}.mres.ok .vd{color:var(--ok)}
+.mres .vd{font-weight:700;font-size:15px}
+.mlist{display:flex;flex-direction:column;gap:6px}
+.mitem{display:grid;grid-template-columns:56px 1fr auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px;font-size:12.5px}
+.mitem img{width:56px;height:42px;object-fit:cover;border-radius:4px;cursor:pointer}
+.msum{margin-top:6px;font-size:13px}
+.msum b{font-weight:700}
 </style>
 </head>
 <body>
@@ -212,6 +247,8 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
         <div class="field"><label for="cRegion">어획 지역</label><select id="cRegion"></select></div>
         <button class="btn primary" id="cRun">판독</button>
       </div>
+      <p class="muted" style="margin:14px 0 6px">판매글 사진 속 물고기 길이를 기준 물건과 비교해 잴 수 있습니다. 점검 결과 카드에서 열면 측정 기록이 그 판매글에 저장됩니다.</p>
+      <button class="btn" type="button" id="mOpenFree">사진으로 길이 재기 (저장 없이)</button>
     </div>
     <div id="cOut"></div>
   </div>
@@ -310,6 +347,40 @@ code{font-family:var(--f-mono);font-size:12.5px;background:var(--sunk);padding:1
   </div>
 </section>
 </div>
+<dialog class="mdlg" id="mDlg" aria-labelledby="mTitle">
+  <div class="mhead"><h2 id="mTitle">사진으로 길이 재기</h2><span class="t" id="mPost"></span>
+    <button class="btn sm" type="button" id="mPick">사진 파일 고르기</button><button class="btn sm" type="button" id="mClose">닫기</button></div>
+  <div class="mbody">
+    <div class="mstage" id="mStage">
+      <div class="mdrop" id="mDrop"><b>판매글 사진을 여기에 넣으세요</b><br>
+        판매글에서 사진을 마우스 오른쪽 버튼 → <b>이미지 복사</b> 한 뒤 이 창에서 <b>Ctrl+V</b>(맥은 ⌘+V)<br>
+        또는 사진을 이 칸으로 끌어다 놓거나, 위의 [사진 파일 고르기]를 누르세요.<br><br>
+        <span style="font-size:12.5px">사진은 이 컴퓨터 안에서만 처리되고, 저장하면 이 판매글의 처리 기록에 함께 남습니다.</span></div>
+      <canvas id="mCv" hidden></canvas>
+      <canvas id="mLoupe" width="150" height="150" hidden></canvas>
+    </div>
+    <div class="mside">
+      <div class="mstep" id="mS1"><h4><i>1</i>어종</h4>
+        <select id="mSp" aria-label="어종"></select>
+        <select id="mLim" aria-label="적용 기준" style="margin-top:6px"></select>
+        <p class="mhint" id="mPart"></p></div>
+      <div class="mstep" id="mS2"><h4><i>2</i>기준 물건 양 끝 찍기</h4>
+        <select id="mRef" aria-label="기준 물건"></select>
+        <div class="row" style="align-items:center"><input type="number" id="mRefCm" min="0.1" step="0.1" placeholder="실제 길이" style="flex:1" aria-label="기준 물건 실제 길이(cm)"><span>cm</span>
+          <button class="btn sm" type="button" id="mModeRef">다시 찍기</button></div>
+        <p class="mhint">사진 속 기준 물건의 한쪽 끝과 반대쪽 끝을 차례로 누르세요. 크기를 아는 물건(동전·A4·자·규격 상자)이어야 하고, 물고기와 같은 높이에 있을수록 정확합니다.</p></div>
+      <div class="mstep" id="mS3"><h4><i>3</i>물고기 재기</h4>
+        <p class="mhint" style="margin-top:0" id="mFishHint">주둥이 끝을 누르고 꼬리 끝을 누르세요. 몸이 휘어 있으면 몸통 가운데를 따라 점을 여러 개 찍으면 꺾은선 길이를 더합니다.</p>
+        <div class="row"><button class="btn sm" type="button" id="mUndo">마지막 점 지우기</button><button class="btn sm" type="button" id="mModeFish">물고기 다시 찍기</button></div></div>
+      <div class="mres" id="mRes"><span class="muted">사진을 넣고 기준 물건과 물고기를 찍으면 길이가 계산됩니다.</span></div>
+      <p class="mhint" style="margin:0">찍은 점은 끌어서 옮길 수 있습니다. 확대경으로 끝을 정확히 맞추세요. 사진 측정은 보통 ±10~20% 오차가 있어 기준의 ±15% 안은 "기준선 근처"로 표시합니다. 최종 판단은 원문·현장 확인으로 하세요.</p>
+      <div class="field"><label for="mNote">메모 (선택)</label><textarea id="mNote" rows="2" placeholder="예: 3번째 사진, 왼쪽에서 두 번째 개체"></textarea></div>
+      <div class="actions" style="margin:0"><button class="btn primary" type="button" id="mSave">이 판매글에 측정 기록 저장</button><button class="btn" type="button" id="mDown">표시한 사진 다운로드</button></div>
+      <div id="mHistWrap" hidden><h4 style="margin:4px 0 6px;font-size:13.5px">이 판매글의 측정 기록</h4><div class="mlist" id="mHist"></div></div>
+    </div>
+  </div>
+  <input type="file" id="mFile" accept="image/*" hidden>
+</dialog>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -388,7 +459,9 @@ function cardHTML(p,i){
       <div class="desc">${esc(p.description)}</div>
       ${fs.map(f=>`<div class="fd"><b>${esc(f.name)}</b> <span class="pill s-${f.sev}">${SEV_LABEL[f.sev]}</span> <span class="law">${esc(f.law)}</span>
         <ul>${f.items.filter(i=>['danger','warn'].includes(i.sev)||f.sev==='info').map(i=>`<li>${esc(i.txt)}</li>`).join('')}</ul></div>`).join('')}
+      ${p.measure?`<div class="msum">${mPill(p.measure.last.verdict)} 사진 측정: ${esc(mSummary(p.measure.last,true))}${p.measure.count>1?` <span class="muted">(측정 ${p.measure.count}회 중 최근)</span>`:''}</div>`:''}
       <div class="meta">${who?`<span>${esc(who)}</span>`:''}<span>${dateLabel(p)}</span><span>최초 발견 ${esc(String(p.first_seen).slice(0,16))}</span>
+        <button class="btn sm mbtn" type="button" title="판매글 사진을 넣고 기준 물건과 비교해 길이를 잽니다">사진으로 길이 재기${p.measure?` (${p.measure.count})`:''}</button>
         <label class="review">처리 상태 <select aria-label="처리 상태"><option value="">신규</option>${STATUSES.map(v=>`<option ${p.review===v?'selected':''}>${v}</option>`).join('')}</select></label></div>
     </div></article>`;
 }
@@ -624,6 +697,226 @@ $('#sForm').onsubmit=async e=>{
     report:{min_severity:$('#sMin').value},update:{auto_rules:$('#uRules').checked,law_check:$('#uLaw').checked,law_oc:$('#uOc').value.trim(),rules_url:$('#uUrl').value.trim()},app:{auto_run:$('#sAuto').checked,run_time:$('#sTime').value||'08:47'}});
   fillSettings(r.config); toast('설정을 저장했습니다'); refresh(); loadStats(); loadUpdate();
 };
+
+/* ---------- 사진으로 길이 재기 ---------- */
+const REFS=[['','기준 물건 고르기',0],['coin500','500원 동전 지름',2.65],['coin100','100원 동전 지름',2.4],['coin50','50원 동전 지름',2.16],['card','신용카드·신분증 긴 변',8.56],['a4l','A4 용지 긴 변',29.7],['a4s','A4 용지 짧은 변',21.0],['custom','직접 입력 (상자·자 눈금 등)',0]];
+const PART={'전장':'전장: 주둥이 끝부터 꼬리지느러미 끝까지 잽니다.','두흉갑장':'두흉갑장: 두 눈 사이 오목한 곳부터 등딱지 뒤쪽 끝 가운데까지 잽니다 (다리·집게 제외).','체반폭':'체반폭: 좌우 가슴지느러미(날개) 양 끝 사이 너비를 잽니다.','항문장':'항문장: 주둥이 끝부터 항문까지 잽니다.','외투장':'외투장: 몸통(외투막) 끝부터 머리와 이어진 곳까지 잽니다 (다리 제외).','각장':'각장: 껍데기의 가장 긴 지름을 잽니다.','각고':'각고: 껍데기 꼭대기부터 아래 끝까지 높이를 잽니다.'};
+const M={img:null,data:'',w:0,h:0,ref:[],fish:[],mode:'ref',drag:null,post:null,scale:1,result:null};
+const C_REF='#1E88FF', C_FISH='#FF4D2E';
+function mPill(v){ const c=v==='위반 의심'?'s-danger':v==='기준선 근처'?'s-warn':v==='기준 이상'?'s-ok':'s-info'; return `<span class="pill ${c}">${esc(v||'측정')}</span>`; }
+function mSummary(m,short){ return `${m.sp_name||'어종 미지정'} ${m.metric||''} ${(+m.value_cm).toFixed(1)}cm${m.lim?` (기준 ${m.lim}cm 이하 금지)`:''}${short?'':' → '+m.verdict}`; }
+function mVerdict(v,lim){ if(!lim||!(v>0)) return '판정 불가'; return v<=lim*0.85?'위반 의심':v<=lim*1.15?'기준선 근처':'기준 이상'; }
+const sizeRules=()=>RULES.filter(r=>r.size&&r.size.u==='cm');
+const mRule=()=>RULES.find(r=>r.id===$('#mSp').value);
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const plen=a=>a.slice(1).reduce((s,p,i)=>s+dist(a[i],p),0);
+function loadImg(src){ return new Promise((ok,no)=>{ const i=new Image(); i.onload=()=>ok(i); i.onerror=no; i.src=src; }); }
+
+$('#mRef').innerHTML=REFS.map(([v,l,c])=>`<option value="${v}">${esc(l)}${c?` (${c}cm)`:''}</option>`).join('');
+function mFillSpecies(post){
+  const groups={}; sizeRules().forEach(r=>(groups[r.g]=groups[r.g]||[]).push(r));
+  $('#mSp').innerHTML='<option value="">어종 미지정 (길이만 재기)</option>'+Object.entries(groups).map(([g,rs])=>`<optgroup label="${esc(g)}">${rs.map(r=>`<option value="${r.id}">${esc(r.n)} · ${esc(r.size.m)} ${r.size.lim}cm</option>`).join('')}</optgroup>`).join('');
+  const ids=new Set(sizeRules().map(r=>r.id));
+  const f=post&&post.findings.find(f=>ids.has(f.id));
+  $('#mSp').value=f?f.id:'';
+  mFillLim();
+}
+function mFillLim(){
+  const r=mRule(), z=r&&r.size;
+  if(!z){ $('#mLim').innerHTML='<option value="">금지체장 비교 안 함</option>'; $('#mLim').hidden=true; $('#mPart').textContent=PART['전장']; return; }
+  const reg=a=>a.map(x=>RL[x]||x).join('·');
+  const opts=[[z.lim, z.only?`${reg(z.only)} 한정`:(z.by?'그 밖의 지역':'전국')]].concat((z.by||[]).map(b=>[b.lim,reg(b.r)]));
+  $('#mLim').innerHTML=opts.map(([v,l])=>`<option value="${v}">${esc(l)}: ${esc(z.m)} ${v}cm 이하 포획 금지</option>`).join('');
+  $('#mLim').hidden=false;
+  $('#mPart').textContent=(PART[z.m]||'')+(z.pct?' 이 어종은 어획량 중 기준 미만이 20% 미만이면 예외로 규정되어 있어, 한 마리만 재서는 단정할 수 없습니다.':'');
+}
+function mOpen(post){
+  M.post=post||null; M.img=null; M.data=''; M.ref=[]; M.fish=[]; M.mode='ref'; M.result=null;
+  $('#mPost').textContent=post?`${post.site} · ${post.title||'(제목 없음)'}`:'저장하지 않는 측정';
+  $('#mSave').hidden=!post; $('#mNote').value='';
+  $('#mCv').hidden=true; $('#mLoupe').hidden=true; $('#mDrop').hidden=false;
+  mFillSpecies(post);
+  try{ const rv=localStorage.getItem('fwMRef')||'', rc=localStorage.getItem('fwMRefCm')||''; $('#mRef').value=rv; $('#mRefCm').value=rc; }catch(e){}
+  $('#mHistWrap').hidden=true; if(post) mHistory();
+  mCalc(); $('#mDlg').showModal();
+}
+async function mLoadBlob(blob){
+  if(!blob||!/^image\//.test(blob.type)){ toast('사진 파일이 아닙니다'); return; }
+  const url=URL.createObjectURL(blob);
+  try{
+    const im=await loadImg(url);
+    const k=Math.min(1,1600/Math.max(im.naturalWidth,im.naturalHeight));
+    const c=document.createElement('canvas'); c.width=Math.round(im.naturalWidth*k); c.height=Math.round(im.naturalHeight*k);
+    const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(im,0,0,c.width,c.height);
+    await mSetImage(c.toDataURL('image/jpeg',0.88),null);
+  }catch(e){ toast('사진을 열지 못했습니다'); }
+  finally{ URL.revokeObjectURL(url); }
+}
+async function mSetImage(data,pts){
+  M.data=data; M.img=await loadImg(data); M.w=M.img.naturalWidth; M.h=M.img.naturalHeight;
+  M.ref=(pts&&pts.ref||[]).map(p=>[+p[0],+p[1]]); M.fish=(pts&&pts.fish||[]).map(p=>[+p[0],+p[1]]);
+  M.mode=M.ref.length<2?'ref':'fish';
+  $('#mDrop').hidden=true; $('#mCv').hidden=false;
+  mFit(); mDraw(); mCalc();
+}
+function mFit(){
+  if(!M.img) return;
+  const st=$('#mStage'), aw=Math.max(200,st.clientWidth-16), ah=Math.max(300,st.clientHeight-16);
+  M.scale=Math.min(aw/M.w, ah/M.h, 2.5);
+  const cv=$('#mCv'), dpr=devicePixelRatio||1;
+  cv.style.width=Math.round(M.w*M.scale)+'px'; cv.style.height=Math.round(M.h*M.scale)+'px';
+  cv.width=Math.round(M.w*M.scale*dpr); cv.height=Math.round(M.h*M.scale*dpr);
+}
+/* 장면 그리기: u = 화면 1px 에 해당하는 사진 px (선·글자 굵기용) */
+function mScene(g,u){
+  g.drawImage(M.img,0,0,M.w,M.h);
+  const line=(pts,col,closed)=>{ if(pts.length<2) return;
+    g.lineJoin=g.lineCap='round';
+    [[5*u,'rgba(255,255,255,.9)'],[2.5*u,col]].forEach(([w,c])=>{ g.beginPath(); pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1])); g.lineWidth=w; g.strokeStyle=c; g.stroke(); }); };
+  const dots=(pts,col)=>pts.forEach(p=>{ g.beginPath(); g.arc(p[0],p[1],5*u,0,7); g.fillStyle=col; g.fill(); g.lineWidth=2*u; g.strokeStyle='#fff'; g.stroke(); });
+  const label=(txt,p,col)=>{ g.font=`600 ${13*u}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`; const w=g.measureText(txt).width+12*u, h=20*u;
+    let x=Math.min(Math.max(p[0]-w/2,2*u),M.w-w-2*u), y=Math.min(Math.max(p[1]-h-10*u,2*u),M.h-h-2*u);
+    g.fillStyle=col; g.beginPath(); g.roundRect?g.roundRect(x,y,w,h,4*u):g.rect(x,y,w,h); g.fill(); g.fillStyle='#fff'; g.textBaseline='middle'; g.fillText(txt,x+6*u,y+h/2+0.5*u); };
+  line(M.ref,C_REF); dots(M.ref,C_REF);
+  line(M.fish,C_FISH); dots(M.fish,C_FISH);
+  const rc=+$('#mRefCm').value;
+  if(M.ref.length===2) label(`기준 ${rc?rc+'cm':'(길이 입력)'}`,[(M.ref[0][0]+M.ref[1][0])/2,(M.ref[0][1]+M.ref[1][1])/2],C_REF);
+  if(M.fish.length>=2&&M.result) { const m=M.fish[Math.floor((M.fish.length-1)/2)], n=M.fish[Math.floor((M.fish.length-1)/2)+1]; label(`${M.result.value.toFixed(1)}cm`,[(m[0]+n[0])/2,(m[1]+n[1])/2],C_FISH); }
+}
+function mDraw(){
+  if(!M.img) return;
+  const cv=$('#mCv'), g=cv.getContext('2d'), k=cv.width/M.w;
+  g.setTransform(k,0,0,k,0,0); g.clearRect(0,0,M.w,M.h);
+  mScene(g,1/M.scale);
+  $('#mS2').classList.toggle('on',M.mode==='ref'); $('#mS3').classList.toggle('on',M.mode==='fish');
+}
+function mCalc(){
+  const box=$('#mRes'), rc=+$('#mRefCm').value, r=mRule(), lim=r?+$('#mLim').value:null;
+  M.result=null; box.className='mres';
+  const msg=t=>{ box.innerHTML=`<span class="muted">${t}</span>`; };
+  if(!M.img) return msg('사진을 넣고 기준 물건과 물고기를 찍으면 길이가 계산됩니다.');
+  if(M.ref.length<2) return msg(M.ref.length?'기준 물건의 반대쪽 끝을 누르세요.':'② 사진 속 기준 물건의 한쪽 끝을 누르세요.');
+  if(!(rc>0)) return msg('② 기준 물건의 실제 길이(cm)를 넣거나 목록에서 고르세요.');
+  if(M.fish.length<2) return msg(M.fish.length?'③ 꼬리 끝(또는 다음 점)을 누르세요.':'③ 물고기의 주둥이 끝을 누르세요.');
+  const refPx=dist(M.ref[0],M.ref[1]), fishPx=plen(M.fish), v=fishPx/refPx*rc, vd=mVerdict(v,lim);
+  M.result={value:v,verdict:vd,lim,refPx,fishPx,refCm:rc};
+  const metric=r?r.size.m:'길이';
+  box.className='mres '+(vd==='위반 의심'?'danger':vd==='기준선 근처'?'warn':vd==='기준 이상'?'ok':'');
+  const diff=lim?Math.round((v-lim)/lim*100):0;
+  const why=vd==='위반 의심'?`기준보다 약 ${-diff}% 작습니다. 사진 오차를 감안해도 기준 이하로 보입니다.`
+    :vd==='기준선 근처'?`기준과 ${diff>0?'+':''}${diff}% 차이로, 사진만으로는 판정하기 어렵습니다. 원문 크기 표기나 실물 확인이 필요합니다.`
+    :vd==='기준 이상'?`기준보다 약 ${diff}% 큽니다.`:'어종을 고르면 금지체장과 비교합니다.';
+  box.innerHTML=`<div class="muted">${esc(r?r.n+' ':'')}${esc(metric)}</div><div class="v">${v.toFixed(1)} cm</div>
+    <div class="muted">오차 ±15% 감안 시 약 ${(v*0.85).toFixed(1)} ~ ${(v*1.15).toFixed(1)} cm</div>
+    ${lim?`<div style="margin-top:6px"><span class="vd">${vd}</span> <span class="muted">(기준 ${lim}cm 이하 금지)</span></div>`:''}
+    <div class="mhint" style="margin-top:4px">${why}</div>
+    ${refPx<40?'<div class="mhint" style="color:var(--warn)">기준 물건이 사진에서 너무 작게 찍혀 오차가 큽니다.</div>':''}
+    ${M.fish.length>2?`<div class="mhint">꺾은선 ${M.fish.length-1}구간 길이를 더했습니다.</div>`:''}`;
+}
+function mPt(e){ const r=$('#mCv').getBoundingClientRect(); return [Math.min(M.w,Math.max(0,(e.clientX-r.left)/r.width*M.w)), Math.min(M.h,Math.max(0,(e.clientY-r.top)/r.height*M.h))]; }
+function mLoupe(e){
+  const lp=$('#mLoupe'), cv=$('#mCv'), st=$('#mStage'), sr=st.getBoundingClientRect(), r=cv.getBoundingClientRect();
+  lp.hidden=false;
+  let x=e.clientX-sr.left+st.scrollLeft+24, y=e.clientY-sr.top+st.scrollTop+24;
+  if(e.clientX+190>sr.right) x-=198; if(e.clientY+190>sr.bottom) y-=198;
+  lp.style.left=x+'px'; lp.style.top=y+'px';
+  const g=lp.getContext('2d'), k=cv.width/r.width, cx=(e.clientX-r.left)*k, cy=(e.clientY-r.top)*k, sR=75/4*k;
+  g.fillStyle='#000'; g.fillRect(0,0,150,150); g.imageSmoothingEnabled=false;
+  g.drawImage(cv,cx-sR,cy-sR,2*sR,2*sR,0,0,150,150);
+  g.strokeStyle='rgba(255,255,255,.95)'; g.lineWidth=1; g.beginPath(); g.moveTo(75,60); g.lineTo(75,90); g.moveTo(60,75); g.lineTo(90,75); g.stroke();
+}
+const mCv=$('#mCv');
+mCv.addEventListener('pointerdown',e=>{
+  if(!M.img) return; e.preventDefault();
+  const p=mPt(e), tol=12/M.scale; let best=null;
+  [['ref',M.ref],['fish',M.fish]].forEach(([n,a])=>a.forEach((q,i)=>{ const d=dist(p,q); if(d<tol&&(!best||d<best.d)) best={n,i,d}; }));
+  if(best){ M.drag=best; mCv.setPointerCapture(e.pointerId); return; }
+  if(M.mode==='ref'){ if(M.ref.length>=2) M.ref=[]; M.ref.push(p); if(M.ref.length===2){ M.mode='fish'; if(!(+$('#mRefCm').value>0)){ $('#mRefCm').focus(); toast('기준 물건의 실제 길이(cm)를 넣어 주세요'); } } }
+  else M.fish.push(p);
+  mCalc(); mDraw(); mLoupe(e);
+});
+mCv.addEventListener('pointermove',e=>{ if(!M.img) return; if(M.drag){ const a=M.drag.n==='ref'?M.ref:M.fish; a[M.drag.i]=mPt(e); mCalc(); mDraw(); } mLoupe(e); });
+mCv.addEventListener('pointerup',()=>{ M.drag=null; });
+mCv.addEventListener('pointerleave',()=>{ if(!M.drag) $('#mLoupe').hidden=true; });
+$('#mSp').onchange=()=>{ mFillLim(); mCalc(); mDraw(); };
+$('#mLim').onchange=()=>{ mCalc(); mDraw(); };
+$('#mRef').onchange=()=>{ const ref=REFS.find(x=>x[0]===$('#mRef').value); if(ref&&ref[2]) $('#mRefCm').value=ref[2]; else if(ref&&ref[0]==='custom'){ $('#mRefCm').value=''; $('#mRefCm').focus(); }
+  try{ localStorage.setItem('fwMRef',$('#mRef').value); localStorage.setItem('fwMRefCm',$('#mRefCm').value); }catch(e){} mCalc(); mDraw(); };
+$('#mRefCm').oninput=()=>{ const ref=REFS.find(x=>x[0]===$('#mRef').value); if(ref&&ref[2]&&+$('#mRefCm').value!==ref[2]) $('#mRef').value='custom';
+  try{ localStorage.setItem('fwMRef',$('#mRef').value); localStorage.setItem('fwMRefCm',$('#mRefCm').value); }catch(e){} mCalc(); mDraw(); };
+$('#mModeRef').onclick=()=>{ M.ref=[]; M.mode='ref'; mCalc(); mDraw(); };
+$('#mModeFish').onclick=()=>{ M.fish=[]; M.mode=M.ref.length===2?'fish':'ref'; mCalc(); mDraw(); };
+$('#mUndo').onclick=()=>{ if(M.fish.length) M.fish.pop(); else if(M.ref.length){ M.ref.pop(); M.mode='ref'; } mCalc(); mDraw(); };
+$('#mClose').onclick=()=>$('#mDlg').close();
+$('#mDlg').addEventListener('close',()=>{ $('#mLoupe').hidden=true; M.img=null; });
+$('#mPick').onclick=()=>$('#mFile').click();
+$('#mFile').onchange=()=>{ const f=$('#mFile').files[0]; $('#mFile').value=''; if(f) mLoadBlob(f); };
+document.addEventListener('paste',e=>{
+  if(!$('#mDlg').open) return;
+  const it=[...(e.clipboardData&&e.clipboardData.items||[])].find(i=>i.type.startsWith('image/'));
+  if(it){ e.preventDefault(); mLoadBlob(it.getAsFile()); }
+  else if(!/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) toast('클립보드에 사진이 없습니다. 판매글 사진에서 마우스 오른쪽 버튼 → "이미지 복사"를 먼저 하세요');
+});
+const mSt=$('#mStage');
+mSt.addEventListener('dragover',e=>{ e.preventDefault(); mSt.classList.add('over'); });
+mSt.addEventListener('dragleave',()=>mSt.classList.remove('over'));
+mSt.addEventListener('drop',e=>{ e.preventDefault(); mSt.classList.remove('over'); const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('image/')); if(f) mLoadBlob(f); else toast('사진 파일을 끌어다 놓으세요 (웹페이지 사진은 "이미지 복사" 후 Ctrl+V)'); });
+addEventListener('resize',()=>{ if($('#mDlg').open&&M.img){ mFit(); mDraw(); } });
+function mRefLabel(){ const ref=REFS.find(x=>x[0]===$('#mRef').value); return `${ref&&ref[0]&&ref[0]!=='custom'?ref[1]:'기준 물건'} ${$('#mRefCm').value}cm`; }
+$('#mSave').onclick=async()=>{
+  if(!M.post) return; if(!M.result){ toast('기준 물건과 물고기를 모두 찍은 뒤 저장하세요'); return; }
+  const r=mRule(), b=$('#mSave'); b.disabled=true;
+  try{
+    const res=await api('/api/measure',{link:M.post.link,species:r?r.id:'',sp_name:r?r.n:'',metric:r?r.size.m:'전장',ref_label:mRefLabel(),
+      ref_cm:M.result.refCm,ref_px:M.result.refPx,fish_px:M.result.fishPx,lim:M.result.lim,note:$('#mNote').value.trim(),
+      points:{ref:M.ref,fish:M.fish,w:M.w,h:M.h},image:M.data});
+    if(!res.ok){ toast(res.message); return; }
+    toast('측정 기록을 이 판매글에 저장했습니다');
+    await mHistory(true);
+  }catch(e){ toast('저장하지 못했습니다: '+e.message); }
+  finally{ b.disabled=false; }
+};
+async function mHistory(updateCard){
+  const post=M.post; if(!post) return;
+  const d=await api('/api/measures?link='+encodeURIComponent(post.link)), ms=d.measures;
+  $('#mHistWrap').hidden=!ms.length;
+  $('#mHist').innerHTML=ms.map((m,k)=>`<div class="mitem" data-k="${k}"><img src="${m.image}" alt="측정 사진" title="불러오기">
+    <div>${mPill(m.verdict)} ${esc(mSummary(m,true))}<div class="muted">${esc(m.created.slice(0,16))} · ${esc(m.ref_label||'')}${m.note?' · '+esc(m.note):''}</div></div>
+    <div style="display:flex;flex-direction:column;gap:4px"><button class="btn sm" type="button" data-act="load">불러오기</button><button class="btn sm" type="button" data-act="del">삭제</button></div></div>`).join('');
+  mHistory.list=ms;
+  if(updateCard){
+    post.measure=ms.length?{count:ms.length,last:ms[0],text:mSummary(ms[0])}:null;
+    const i=shown.indexOf(post), card=document.querySelector(`#posts .card[data-i="${i}"]`);
+    if(i>=0&&card) card.outerHTML=cardHTML(post,i);
+  }
+}
+$('#mHist').addEventListener('click',async e=>{
+  const it=e.target.closest('.mitem'); if(!it) return; const m=mHistory.list[+it.dataset.k];
+  const act=e.target.dataset.act||(e.target.tagName==='IMG'?'load':'');
+  if(act==='load'){
+    if(m.species&&RULES.some(r=>r.id===m.species)){ $('#mSp').value=m.species; mFillLim(); if(m.lim) $('#mLim').value=m.lim; }
+    $('#mRefCm').value=m.ref_cm; $('#mRef').value=(REFS.find(x=>x[2]&&x[2]===+m.ref_cm)||['custom'])[0]; $('#mNote').value=m.note||'';
+    await mSetImage(m.image,m.points); toast('측정 기록을 불러왔습니다. 고친 뒤 저장하면 새 기록으로 남습니다');
+  }else if(act==='del'){
+    if(e.target.dataset.sure!=='1'){ e.target.dataset.sure='1'; e.target.textContent='정말 삭제'; e.target.style.color='var(--danger)'; return; }
+    await api('/api/measure-delete',{uid:m.uid}); toast('측정 기록을 삭제했습니다'); mHistory(true);
+  }
+});
+$('#mDown').onclick=async()=>{
+  if(!M.result){ toast('기준 물건과 물고기를 모두 찍은 뒤 다운로드하세요'); return; }
+  const r=mRule(), u=Math.max(M.w,M.h)/900, band=Math.round(64*u);
+  const c=document.createElement('canvas'); c.width=M.w; c.height=M.h+band; const g=c.getContext('2d');
+  mScene(g,u);
+  g.fillStyle='#13201E'; g.fillRect(0,M.h,M.w,band); g.fillStyle='#fff'; g.textBaseline='middle';
+  g.font=`700 ${15*u}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`;
+  g.fillText(`${r?r.n+' '+r.size.m:'길이'} 약 ${M.result.value.toFixed(1)}cm (±15%: ${(M.result.value*.85).toFixed(1)}~${(M.result.value*1.15).toFixed(1)}cm)${M.result.lim?` · 기준 ${M.result.lim}cm 이하 금지 · ${M.result.verdict}`:''}`,10*u,M.h+band*0.32,M.w-20*u);
+  g.font=`${12*u}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`; g.fillStyle='#C9D6D3';
+  g.fillText(`기준: ${mRefLabel()} · FishWatch 사진 측정 ${new Date().toLocaleString('ko-KR')}${M.post?' · '+M.post.link:''}`,10*u,M.h+band*0.72,M.w-20*u);
+  try{ const res=await api('/api/measure-image',{image:c.toDataURL('image/jpeg',0.9),name:r?r.n:'측정'}); toast(res.message); }
+  catch(e){ toast('저장하지 못했습니다: '+e.message); }
+};
+$('#posts').addEventListener('click',e=>{ const b=e.target.closest('.mbtn'); if(!b) return; mOpen(shown[+b.closest('.card').dataset.i]); });
+$('#mOpenFree').onclick=()=>mOpen(null);
 
 (async()=>{ await refresh(); fillSettings(state.config); loadPosts(); loadStats(); loadUpdate(); setTimeout(loadUpdate,8000); RULES=await api('/api/rules'); renderRules(); $('#cRun').click(); })();
 </script>

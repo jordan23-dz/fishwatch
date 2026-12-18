@@ -157,6 +157,8 @@ def open_db(cfg: dict) -> sqlite3.Connection:
         db.execute("ALTER TABLE posts ADD COLUMN demo INTEGER DEFAULT 0")
     if "review_at" not in cols:  # 처리 상태를 바꾼 때 (처리 기록을 합칠 때 더 최근 것을 남기려고)
         db.execute("ALTER TABLE posts ADD COLUMN review_at TEXT")
+    import measure
+    measure.ensure_table(db)   # 사진으로 길이 재기 기록
     db.execute("""CREATE TABLE IF NOT EXISTS runs(
         id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, mock INTEGER,
         calls INTEGER, candidates INTEGER, danger INTEGER, warn INTEGER, new INTEGER, report TEXT, error TEXT)""")
