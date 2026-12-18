@@ -612,8 +612,8 @@ $('#moreBtn').onclick=()=>loadMore(false); $('#allBtn').onclick=()=>loadMore(tru
 /* 직접 판독 */
 $('#cDate').value=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 function gauge(g){ const max=Math.max(g.lim*1.6,g.hi*1.1), pct=v=>Math.min(100,v/max*100).toFixed(1);
-  return `<div class="gauge"><div class="g-track"><div class="g-bar" style="width:${pct(g.val)}%;background:${g.under?'var(--danger)':'var(--ok)'}"></div><div class="g-lim" style="left:calc(${pct(g.lim)}% - 1px)"></div></div>
-  <div class="g-legend"><span>표기 ${g.val===g.hi?g.val:g.val+'~'+g.hi}${g.unit}</span><span>금지 ≤ ${g.lim}${g.unit}</span></div></div>`; }
+  return `<div class="gauge"><div class="g-track"><div class="g-bar" style="width:${pct(g.val)}%;background:${g.under?(g.est?'var(--warn)':'var(--danger)'):'var(--ok)'}"></div><div class="g-lim" style="left:calc(${pct(g.lim)}% - 1px)"></div></div>
+  <div class="g-legend"><span>${g.est?'무게로 추정 약 ':'표기 '}${g.val===g.hi?g.val:g.val+'~'+g.hi}${g.unit}</span><span>금지 ≤ ${g.lim}${g.unit}</span></div></div>`; }
 $('#cRun').onclick=async()=>{
   const res=await api('/api/analyze',{text:$('#txt').value,date:$('#cDate').value,region:$('#cRegion').value});
   $('#cOut').innerHTML=res.length?res.map((r,i)=>`<div class="card ${r.sev==='ok'?'info':r.sev}"><div class="stripe"></div><div style="min-width:0">
@@ -699,13 +699,19 @@ $('#sForm').onsubmit=async e=>{
 };
 
 /* ---------- 사진으로 길이 재기 ---------- */
-const REFS=[['','기준 물건 고르기',0],['coin500','500원 동전 지름',2.65],['coin100','100원 동전 지름',2.4],['coin50','50원 동전 지름',2.16],['card','신용카드·신분증 긴 변',8.56],['a4l','A4 용지 긴 변',29.7],['a4s','A4 용지 짧은 변',21.0],['custom','직접 입력 (상자·자 눈금 등)',0]];
+/* [값, 이름, cm, 대략?] 대략인 물건은 제품·사람마다 크기가 달라 오차 범위를 ±25%로 넓힌다 */
+const REFS=[['','기준 물건 고르기',0],['coin500','500원 동전 지름',2.65],['coin100','100원 동전 지름',2.4],['coin50','50원 동전 지름',2.16],['card','신용카드·신분증 긴 변',8.56],['a4l','A4 용지 긴 변',29.7],['a4s','A4 용지 짧은 변',21.0],
+  ['soju','(대략) 초록 소주병 360ml 높이',21.3,1],['chop','(대략) 일회용 나무젓가락 길이',20.5,1],['cig','(대략) 담뱃갑 높이',8.8,1],['palm','(대략) 어른 손바닥 너비',8.5,1],['phone','(대략) 스마트폰 긴 변',15.5,1],
+  ['post3','(대략) 우체국 상자 3호 긴 변',34,1],['post4','(대략) 우체국 상자 4호 긴 변',41,1],['post5','(대략) 우체국 상자 5호 긴 변',48,1],
+  ['custom','직접 입력 (스티로폼 어상자·자 눈금 등)',0]];
+const mApprox=()=>{ const r=REFS.find(x=>x[0]===$('#mRef').value); return !!(r&&r[3]); };
+const mMargin=()=>mApprox()?0.25:0.15;
 const PART={'전장':'전장: 주둥이 끝부터 꼬리지느러미 끝까지 잽니다.','두흉갑장':'두흉갑장: 두 눈 사이 오목한 곳부터 등딱지 뒤쪽 끝 가운데까지 잽니다 (다리·집게 제외).','체반폭':'체반폭: 좌우 가슴지느러미(날개) 양 끝 사이 너비를 잽니다.','항문장':'항문장: 주둥이 끝부터 항문까지 잽니다.','외투장':'외투장: 몸통(외투막) 끝부터 머리와 이어진 곳까지 잽니다 (다리 제외).','각장':'각장: 껍데기의 가장 긴 지름을 잽니다.','각고':'각고: 껍데기 꼭대기부터 아래 끝까지 높이를 잽니다.'};
 const M={img:null,data:'',w:0,h:0,ref:[],fish:[],mode:'ref',drag:null,post:null,scale:1,result:null};
 const C_REF='#1E88FF', C_FISH='#FF4D2E';
 function mPill(v){ const c=v==='위반 의심'?'s-danger':v==='기준선 근처'?'s-warn':v==='기준 이상'?'s-ok':'s-info'; return `<span class="pill ${c}">${esc(v||'측정')}</span>`; }
 function mSummary(m,short){ return `${m.sp_name||'어종 미지정'} ${m.metric||''} ${(+m.value_cm).toFixed(1)}cm${m.lim?` (기준 ${m.lim}cm 이하 금지)`:''}${short?'':' → '+m.verdict}`; }
-function mVerdict(v,lim){ if(!lim||!(v>0)) return '판정 불가'; return v<=lim*0.85?'위반 의심':v<=lim*1.15?'기준선 근처':'기준 이상'; }
+function mVerdict(v,lim,mg=0.15){ if(!lim||!(v>0)) return '판정 불가'; return v<=lim*(1-mg)?'위반 의심':v<=lim*(1+mg)?'기준선 근처':'기준 이상'; }
 const sizeRules=()=>RULES.filter(r=>r.size&&r.size.u==='cm');
 const mRule=()=>RULES.find(r=>r.id===$('#mSp').value);
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
@@ -798,8 +804,8 @@ function mCalc(){
   if(M.ref.length<2) return msg(M.ref.length?'기준 물건의 반대쪽 끝을 누르세요.':'② 사진 속 기준 물건의 한쪽 끝을 누르세요.');
   if(!(rc>0)) return msg('② 기준 물건의 실제 길이(cm)를 넣거나 목록에서 고르세요.');
   if(M.fish.length<2) return msg(M.fish.length?'③ 꼬리 끝(또는 다음 점)을 누르세요.':'③ 물고기의 주둥이 끝을 누르세요.');
-  const refPx=dist(M.ref[0],M.ref[1]), fishPx=plen(M.fish), v=fishPx/refPx*rc, vd=mVerdict(v,lim);
-  M.result={value:v,verdict:vd,lim,refPx,fishPx,refCm:rc};
+  const refPx=dist(M.ref[0],M.ref[1]), fishPx=plen(M.fish), v=fishPx/refPx*rc, mg=mMargin(), vd=mVerdict(v,lim,mg);
+  M.result={value:v,verdict:vd,lim,refPx,fishPx,refCm:rc,approx:mg>0.15};
   const metric=r?r.size.m:'길이';
   box.className='mres '+(vd==='위반 의심'?'danger':vd==='기준선 근처'?'warn':vd==='기준 이상'?'ok':'');
   const diff=lim?Math.round((v-lim)/lim*100):0;
@@ -807,7 +813,8 @@ function mCalc(){
     :vd==='기준선 근처'?`기준과 ${diff>0?'+':''}${diff}% 차이로, 사진만으로는 판정하기 어렵습니다. 원문 크기 표기나 실물 확인이 필요합니다.`
     :vd==='기준 이상'?`기준보다 약 ${diff}% 큽니다.`:'어종을 고르면 금지체장과 비교합니다.';
   box.innerHTML=`<div class="muted">${esc(r?r.n+' ':'')}${esc(metric)}</div><div class="v">${v.toFixed(1)} cm</div>
-    <div class="muted">오차 ±15% 감안 시 약 ${(v*0.85).toFixed(1)} ~ ${(v*1.15).toFixed(1)} cm</div>
+    <div class="muted">오차 ±${Math.round(mg*100)}% 감안 시 약 ${(v*(1-mg)).toFixed(1)} ~ ${(v*(1+mg)).toFixed(1)} cm</div>
+    ${mg>0.15?'<div class="mhint" style="color:var(--warn)">크기가 제품·사람마다 다른 "대략" 기준 물건이라 오차 범위를 ±25%로 넓혀 판정했습니다. 가능하면 동전·A4·자처럼 크기가 정해진 물건을 쓰세요.</div>':''}
     ${lim?`<div style="margin-top:6px"><span class="vd">${vd}</span> <span class="muted">(기준 ${lim}cm 이하 금지)</span></div>`:''}
     <div class="mhint" style="margin-top:4px">${why}</div>
     ${refPx<40?'<div class="mhint" style="color:var(--warn)">기준 물건이 사진에서 너무 작게 찍혀 오차가 큽니다.</div>':''}
@@ -869,7 +876,7 @@ $('#mSave').onclick=async()=>{
   try{
     const res=await api('/api/measure',{link:M.post.link,species:r?r.id:'',sp_name:r?r.n:'',metric:r?r.size.m:'전장',ref_label:mRefLabel(),
       ref_cm:M.result.refCm,ref_px:M.result.refPx,fish_px:M.result.fishPx,lim:M.result.lim,note:$('#mNote').value.trim(),
-      points:{ref:M.ref,fish:M.fish,w:M.w,h:M.h},image:M.data});
+      points:{ref:M.ref,fish:M.fish,w:M.w,h:M.h,approx:!!M.result.approx},image:M.data});
     if(!res.ok){ toast(res.message); return; }
     toast('측정 기록을 이 판매글에 저장했습니다');
     await mHistory(true);
@@ -895,7 +902,7 @@ $('#mHist').addEventListener('click',async e=>{
   const act=e.target.dataset.act||(e.target.tagName==='IMG'?'load':'');
   if(act==='load'){
     if(m.species&&RULES.some(r=>r.id===m.species)){ $('#mSp').value=m.species; mFillLim(); if(m.lim) $('#mLim').value=m.lim; }
-    $('#mRefCm').value=m.ref_cm; $('#mRef').value=(REFS.find(x=>x[2]&&x[2]===+m.ref_cm)||['custom'])[0]; $('#mNote').value=m.note||'';
+    $('#mRefCm').value=m.ref_cm; $('#mRef').value=(REFS.find(x=>x[2]&&x[2]===+m.ref_cm&&!!x[3]===!!(m.points&&m.points.approx))||['custom'])[0]; $('#mNote').value=m.note||'';
     await mSetImage(m.image,m.points); toast('측정 기록을 불러왔습니다. 고친 뒤 저장하면 새 기록으로 남습니다');
   }else if(act==='del'){
     if(e.target.dataset.sure!=='1'){ e.target.dataset.sure='1'; e.target.textContent='정말 삭제'; e.target.style.color='var(--danger)'; return; }
@@ -909,7 +916,7 @@ $('#mDown').onclick=async()=>{
   mScene(g,u);
   g.fillStyle='#13201E'; g.fillRect(0,M.h,M.w,band); g.fillStyle='#fff'; g.textBaseline='middle';
   g.font=`700 ${15*u}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`;
-  g.fillText(`${r?r.n+' '+r.size.m:'길이'} 약 ${M.result.value.toFixed(1)}cm (±15%: ${(M.result.value*.85).toFixed(1)}~${(M.result.value*1.15).toFixed(1)}cm)${M.result.lim?` · 기준 ${M.result.lim}cm 이하 금지 · ${M.result.verdict}`:''}`,10*u,M.h+band*0.32,M.w-20*u);
+  g.fillText(`${r?r.n+' '+r.size.m:'길이'} 약 ${M.result.value.toFixed(1)}cm (±${M.result.approx?25:15}%: ${(M.result.value*(M.result.approx?.75:.85)).toFixed(1)}~${(M.result.value*(M.result.approx?1.25:1.15)).toFixed(1)}cm)${M.result.lim?` · 기준 ${M.result.lim}cm 이하 금지 · ${M.result.verdict}`:''}`,10*u,M.h+band*0.32,M.w-20*u);
   g.font=`${12*u}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`; g.fillStyle='#C9D6D3';
   g.fillText(`기준: ${mRefLabel()} · FishWatch 사진 측정 ${new Date().toLocaleString('ko-KR')}${M.post?' · '+M.post.link:''}`,10*u,M.h+band*0.72,M.w-20*u);
   try{ const res=await api('/api/measure-image',{image:c.toDataURL('image/jpeg',0.9),name:r?r.n:'측정'}); toast(res.message); }

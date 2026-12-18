@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import date, timedelta
 from pathlib import Path
@@ -36,6 +37,10 @@ def valid_rules(d) -> str | None:
         sz = r.get("size")
         if sz and not sz.get("na") and not isinstance(sz.get("lim", 0), (int, float)):
             return f"{r['n']} 금지체장 형식 오류"
+        lw = r.get("lw")
+        if lw is not None and not (isinstance(lw, dict) and isinstance(lw.get("a"), (int, float)) and lw["a"] > 0
+                                   and isinstance(lw.get("b"), (int, float)) and 2 <= lw["b"] <= 4):
+            return f"{r['n']} 체장-체중식 형식 오류"
     if not rules_version(d):
         return "version이 없습니다"
     return None
@@ -197,11 +202,11 @@ def find_measures(t: str) -> list[dict]:
         if re.search(r'mm|㎜', m.group(3)):
             a, b = a / 10, b / 10
         out.append({'kind': 'cm', 'start': m.start(), 'end': m.end(), 'raw': m.group(0), 'val': min(a, b), 'hi': max(a, b)})
-    for m in re.finditer(r'(\d+(?:\.\d+)?)\s*(kg|㎏|키로|킬로|g|그램)\s*(?:에|당)?\s*(\d+)\s*(?:미|마리)(?![가-힣])', t):
-        cnt = float(m.group(3))
+    for m in re.finditer(r'(\d+(?:\.\d+)?)\s*(kg|㎏|키로|킬로|g|그램)\s*(?:에|당)?\s*(\d+)\s*(?:[~\-–∼]\s*\d+\s*)?(?:미|마리)(?![가-힣])', t):
+        cnt = float(m.group(3))   # '3~4미'면 적은 쪽(마리당 더 무거운 쪽)으로 계산
         if cnt == 0:
             continue
-        g = round(_to_g(float(m.group(1)), m.group(2)) / cnt)
+        g = math.floor(_to_g(float(m.group(1)), m.group(2)) / cnt + 0.5)   # 반올림(안드로이드 Math.round 와 같게)
         out.append({'kind': 'g', 'start': m.start(), 'end': m.end(), 'raw': m.group(0), 'val': g, 'hi': g, 'derived': True})
     for pat in (r'(?:마리당|미당|개당|한\s*마리|1\s*마리)\s*(?:약|평균)?\s*(\d+(?:\.\d+)?)\s*(?:[~\-–∼]\s*(\d+(?:\.\d+)?))?\s*(kg|㎏|키로|킬로|g|그램)',
                 r'(\d+(?:\.\d+)?)\s*(?:[~\-–∼]\s*(\d+(?:\.\d+)?))?\s*(kg|㎏|키로|킬로|g|그램)\s*(?:내외|정도|급)?\s*짜리'):
@@ -210,6 +215,34 @@ def find_measures(t: str) -> list[dict]:
             out.append({'kind': 'g', 'start': m.start(), 'end': m.end(), 'raw': m.group(0), 'val': min(a, b), 'hi': max(a, b)})
     out.sort(key=lambda x: x['start'])
     return [x for i, x in enumerate(out) if not any(j < i and y['end'] > x['start'] and y['kind'] == x['kind'] for j, y in enumerate(out))]
+
+
+# 손질·건조된 상품은 무게가 줄어 길이를 작게 추정하므로 무게 추정을 하지 않는다
+RE_NOT_WHOLE = re.compile(r'손질|내장\s*제거|머리\s*(?:제거|없)|반건조|건조|말린|피데기|필렛|필레|순살|토막|절단|슬라이스|포\s*뜬|회\s*뜬|살만')
+EST_WARN = 0.9   # 추정 길이가 기준의 90% 이하이면 '확인 필요'
+
+
+def _estimate_from_weight(rule: dict, sz: dict, ms: list[dict], lines_text: str) -> dict | None:
+    """마리당 무게(표기 또는 총중량÷마릿수)를 체장-체중식 W=a·L^b 로 길이로 바꿔 금지체장과 비교한다."""
+    ws = [m for m in ms if m['kind'] == 'g' and m['val'] > 0]
+    if not ws or RE_NOT_WHOLE.search(lines_text):
+        return None
+    a, b = float(rule['lw']['a']), float(rule['lw']['b'])
+    mn = max(ws, key=lambda m: m['hi'])            # 가장 무거운 표기 기준 (덜 걸리는 쪽)
+    w = mn['hi']
+    est = (w / a) ** (1 / b)
+    lim = float(sz['lim'])
+    w_lim = math.floor(a * lim ** b + 0.5)
+    how = f"{mn['raw'].strip()}" + (f" → 마리당 약 {_fmt_num(math.floor(w + 0.5))}g" if mn.get('derived') else '')
+    base = f"표기 무게 {how}로 추정한 {sz['m']}은 약 {est:.1f}cm입니다(기준 {sz['m']} {_fmt_num(lim)}cm ≈ {w_lim}g)"
+    if est <= lim * EST_WARN:
+        sev, txt = 'warn', base + ". 금지체장보다 작을 수 있습니다."
+    elif est <= lim:
+        sev, txt = 'info', base + ". 기준선 근처라 무게만으로는 판단하기 어렵습니다."
+    else:
+        sev, txt = 'ok', base + ". 기준보다 큰 것으로 추정됩니다."
+    return {'sev': sev, 'txt': txt,
+            'gauge': {'val': round(est, 1), 'hi': round(est, 1), 'lim': lim, 'unit': 'cm', 'under': est <= lim, 'est': True}}
 
 
 def detect_regions(t: str) -> list[str]:
@@ -401,6 +434,13 @@ def analyze(text: str, post_date: date, region_override: str | None = None, date
                         add('info', f"법정 기준은 {sz['m']}입니다. 표기 수치가 전체 길이라면 {sz['m']} 기준으로는 미달일 수 있습니다.")
                 if rule.get('sizeSusp'):
                     add('info', rule['sizeSusp'] + ' (TAC 참여 어선 한정).')
+            elif unit == 'cm' and rule.get('lw') and (est := _estimate_from_weight(rule, sz, ms, my_lines)):
+                gauge = est['gauge']
+                add(cap(est['sev']), est['txt'])
+                if est['sev'] == 'warn':
+                    add('info', '추정치입니다. 같은 무게라도 살찐 정도·손질 여부에 따라 길이가 달라지므로 원문 사진·실물로 확인하세요.')
+                    if sz.get('pct'):
+                        add('info', '단, 어획량 중 해당 크기가 20% 미만인 경우는 예외로 규정되어 있습니다(어업 현장 기준).')
             elif not juv_hit:
                 scope = f" ({sz['scope']})" if sz['scope'] != '전국' else ''
                 add('info', f"크기 표기가 없습니다. 기준: {sz['m']} {_fmt_num(sz['lim'])}{unit} 이하 포획 금지{scope}.")

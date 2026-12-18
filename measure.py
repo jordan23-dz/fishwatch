@@ -65,7 +65,7 @@ def save(db: sqlite3.Connection, m: dict) -> dict:
         raise ValueError("기준 물건과 물고기를 모두 찍어야 합니다.")
     value = round(fish_px / ref_px * ref_cm, 1)          # 화면 계산과 같은 식으로 다시 계산해 저장
     lim = _num(m.get("lim"))
-    pts = m.get("points") or {}
+    pts = m.get("points") or {}   # approx: '대략' 기준 물건(소주병·손바닥 등)이면 오차 ±25%
     rec = {
         "uid": str(m.get("uid") or secrets.token_hex(8))[:32],
         "link": link,
@@ -75,7 +75,7 @@ def save(db: sqlite3.Connection, m: dict) -> dict:
         "metric": str(m.get("metric") or "전장")[:20],
         "ref_label": str(m.get("ref_label") or "")[:60],
         "ref_cm": ref_cm, "ref_px": ref_px, "fish_px": fish_px, "value_cm": value, "lim": lim,
-        "verdict": verdict_of(value, lim),
+        "verdict": verdict_of(value, lim, 0.25 if isinstance(pts, dict) and pts.get("approx") else 0.15),
         "note": str(m.get("note") or "")[:1000],
         "points": json.dumps(pts if isinstance(pts, dict) else {}, ensure_ascii=False),
         "image": _check_image(m.get("image")),
