@@ -50,7 +50,7 @@ def _s(v) -> str:
 def import_data(db: sqlite3.Connection, data: dict) -> dict:
     if not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("posts"), list):
         raise ValueError("FishWatch 처리 기록 파일이 아닙니다.")
-    added = status_changed = content_updated = same = skipped = 0
+    added = status_changed = content_updated = same = skipped = kept_local = 0
     import reviewlog
     l_added, l_links = reviewlog.import_items(db, data.get("review_log"))   # 처리 이력(같은 것은 건너뜀)
     for p in data["posts"]:
@@ -82,6 +82,8 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
                 reviewlog.log(db, rec["link"], lrev, review, rat or None, "가져오기")
             status_changed += 1
             changed = True
+        elif review != lrev:
+            kept_local += 1   # 이 컴퓨터에서 더 나중에 바꾼 상태라 그대로 둔다
         # 판정·내용: 더 최근에 확인한 쪽
         if _s(rec.get("last_seen")) > last:
             db.execute("""UPDATE posts SET site=?,source=?,query=?,title=?,description=?,post_date=COALESCE(?,post_date),
@@ -102,11 +104,13 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
         parts.append(f"사진 측정 기록 {m_added}건 추가")
     if l_added:
         parts.append(f"처리 이력 {l_added}건 추가")
+    if kept_local:
+        parts.append(f"이 컴퓨터에서 더 나중에 바꾼 처리 상태 {kept_local}건은 그대로 둠")
     if content_updated:
         parts.append(f"판정 {content_updated}건 최신으로 갱신")
     if skipped:
         parts.append(f"형식이 맞지 않는 {skipped}건 건너뜀")
     who = data.get("exporter") or data.get("app") or ""
     return {"ok": True, "added": added, "status_changed": status_changed, "content_updated": content_updated,
-            "same": same, "skipped": skipped, "measures_added": m_added,
+            "same": same, "skipped": skipped, "kept_local": kept_local, "measures_added": m_added,
             "message": f"{who + '의 ' if who else ''}처리 기록({data.get('exported_at', '')})을 가져왔습니다: " + " · ".join(parts)}
