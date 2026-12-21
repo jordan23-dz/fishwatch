@@ -51,6 +51,8 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
     if not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("posts"), list):
         raise ValueError("FishWatch 처리 기록 파일이 아닙니다.")
     added = status_changed = content_updated = same = skipped = kept_local = 0
+    # 예시 데이터는 실제 기록과 섞이지 않게 지운다(실제 점검 때와 같다)
+    demo_removed = db.execute("DELETE FROM posts WHERE demo=1").rowcount if data["posts"] else 0
     import reviewlog
     l_added, l_links = reviewlog.import_items(db, data.get("review_log"))   # 처리 이력(같은 것은 건너뜀)
     for p in data["posts"]:
@@ -99,6 +101,11 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
     import measure
     m_added, _ = measure.import_all(db, data.get("measures"))
     db.commit()
+    # 파일에 없는(이 컴퓨터에서 따로 점검해 찾은) 신규 글 — 가져오기로는 처리 상태가 생기지 않는다
+    file_links = {str(p.get("link", "")) for p in data["posts"] if isinstance(p, dict)}
+    local_new = sum(1 for (lk,) in db.execute(
+        "SELECT link FROM posts WHERE COALESCE(review,'')='' AND sev IN ('danger','warn') AND COALESCE(demo,0)=0")
+        if lk not in file_links)
     parts = [f"새 판매글 {added}건 추가", f"처리 상태 {status_changed}건 갱신"]
     if m_added:
         parts.append(f"사진 측정 기록 {m_added}건 추가")
@@ -110,7 +117,11 @@ def import_data(db: sqlite3.Connection, data: dict) -> dict:
         parts.append(f"판정 {content_updated}건 최신으로 갱신")
     if skipped:
         parts.append(f"형식이 맞지 않는 {skipped}건 건너뜀")
+    if demo_removed:
+        parts.append(f"예시 데이터 {demo_removed}건 지움")
+    if local_new:
+        parts.append(f"※ 파일에 없는 이 컴퓨터만의 신규 글 {local_new}건은 그대로 신규로 남음(이 컴퓨터에서 따로 점검해 찾은 글)")
     who = data.get("exporter") or data.get("app") or ""
     return {"ok": True, "added": added, "status_changed": status_changed, "content_updated": content_updated,
-            "same": same, "skipped": skipped, "kept_local": kept_local, "measures_added": m_added,
+            "same": same, "skipped": skipped, "kept_local": kept_local, "demo_removed": demo_removed, "local_new": local_new, "measures_added": m_added,
             "message": f"{who + '의 ' if who else ''}처리 기록({data.get('exported_at', '')})을 가져왔습니다: " + " · ".join(parts)}

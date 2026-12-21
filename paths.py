@@ -14,7 +14,7 @@ import shutil
 import sys
 from pathlib import Path
 
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 FROZEN = bool(getattr(sys, "frozen", False))
 
 MAC = sys.platform == "darwin"
